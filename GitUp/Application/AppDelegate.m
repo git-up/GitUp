@@ -51,7 +51,6 @@
 
 @implementation AppDelegate {
   SPUStandardUpdaterController* _updaterController;
-  BOOL _manualCheck;
 
   CFMessagePortRef _messagePort;
 }
@@ -211,7 +210,6 @@
     _updaterController.updater.automaticallyChecksForUpdates = YES;
     _updaterController.updater.sendsSystemProfile = NO;
 
-    _manualCheck = NO;
     [_updaterController.updater checkForUpdatesInBackground];
   }
 #endif
@@ -480,7 +478,6 @@ static CFDataRef _MessagePortCallBack(CFMessagePortRef local, SInt32 msgid, CFDa
 }
 
 - (IBAction)checkForUpdates:(id)sender {
-  _manualCheck = YES;
   [_updaterController checkForUpdates:sender];
 }
 
@@ -538,7 +535,6 @@ static CFDataRef _MessagePortCallBack(CFMessagePortRef local, SInt32 msgid, CFDa
 }
 
 - (void)updater:(SPUUpdater*)updater didFindValidUpdate:(SUAppcastItem*)item {
-  _manualCheck = NO;
   NSString* channel = [[NSUserDefaults standardUserDefaults] stringForKey:kUserDefaultsKey_ReleaseChannel];
   XLOG_INFO(@"Did find app update on channel '%@' for version %@", channel, item.versionString);
 }
@@ -546,14 +542,6 @@ static CFDataRef _MessagePortCallBack(CFMessagePortRef local, SInt32 msgid, CFDa
 - (void)updaterDidNotFindUpdate:(SPUUpdater*)updater error:(NSError*)error {
   NSString* channel = [[NSUserDefaults standardUserDefaults] stringForKey:kUserDefaultsKey_ReleaseChannel];
   XLOG_VERBOSE(@"App is up-to-date at version %@ on channel '%@'", [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleVersion"], channel);
-  if (_manualCheck) {
-    _manualCheck = NO;
-    NSAlert* alert = [[NSAlert alloc] init];
-    alert.messageText = NSLocalizedString(@"GitUp is already up-to-date!", nil);
-    [alert addButtonWithTitle:NSLocalizedString(@"OK", nil)];
-    alert.type = kGIAlertType_Note;
-    [alert runModal];
-  }
 }
 
 - (void)updater:(SPUUpdater*)updater didAbortWithError:(NSError*)error {
