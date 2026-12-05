@@ -52,6 +52,7 @@
 @implementation GIStashListViewController {
   GIDiffContentsViewController* _diffContentsViewController;
   NSArray* _stashes;
+  NSString* _selectedStashSHA1;
   NSDateFormatter* _dateFormatter;
   GIStashCellView* _cachedCellView;
 }
@@ -109,8 +110,24 @@
 }
 
 - (void)_reloadStashes {
+  NSInteger selectedRow = _tableView.selectedRow;
+  if ((selectedRow >= 0) && (selectedRow < (NSInteger)_stashes.count)) {
+    _selectedStashSHA1 = [_stashes[selectedRow] SHA1];
+  }
+
   _stashes = self.repository.stashes;
   [_tableView reloadData];
+
+  if (_selectedStashSHA1) {
+    for (NSInteger row = 0; row < (NSInteger)_stashes.count; row++) {
+      GCStash* stash = _stashes[row];
+      if ([stash.SHA1 isEqualToString:_selectedStashSHA1]) {
+        [_tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:row] byExtendingSelection:NO];
+        [_tableView scrollRowToVisible:row];
+        break;
+      }
+    }
+  }
 
   if (_stashes.count == 0) {
     _emptyLabel.hidden = NO;
@@ -155,6 +172,7 @@
   NSInteger row = _tableView.selectedRow;
   if (row >= 0) {
     GCStash* stash = _stashes[row];
+    _selectedStashSHA1 = stash.SHA1;
     NSError* error;
     GCDiff* diff = [self.repository diffCommit:stash
                                     withCommit:stash.baseCommit
