@@ -37,6 +37,13 @@ typedef NS_ENUM(NSUInteger, GCFileMode) {
   kGCFileMode_Commit
 };
 
+typedef NS_ENUM(NSUInteger, GCLFSResolutionStatus) {
+  kGCLFSResolutionStatus_Failed = 0,
+  kGCLFSResolutionStatus_NotLFS,
+  kGCLFSResolutionStatus_Resolved,
+  kGCLFSResolutionStatus_MissingObject
+};
+
 #define GC_FILE_MODE_IS_FILE(m) (((m) == kGCFileMode_Blob) || ((m) == kGCFileMode_BlobExecutable) || ((m) == kGCFileMode_Link))
 #define GC_FILE_MODE_IS_SUBMODULE(m) (((m) == kGCFileMode_Tree) || ((m) == kGCFileMode_Commit))
 
@@ -78,6 +85,16 @@ typedef NS_ENUM(NSUInteger, GCFileMode) {
 - (NSString*)privateAppDirectoryPath;  // May return nil e.g. if repository is read-only
 
 - (BOOL)exportBlobWithSHA1:(NSString*)sha1 toPath:(NSString*)path error:(NSError**)error;
+- (GCLFSResolutionStatus)exportBlobWithSHA1:(NSString*)sha1
+                                     toPath:(NSString*)path
+               resolvingLFSWithExpectedSize:(uint64_t*)expectedLFSSize
+                       allowPointerFallback:(BOOL)allowPointerFallback
+                                      error:(NSError**)error;
+- (GCLFSResolutionStatus)resolveWorkingDirectoryFile:(NSString*)path
+                                     exportDirectory:(NSString*)exportDirectory
+                                        resolvedPath:(NSString**)resolvedPath
+                                     expectedLFSSize:(uint64_t*)expectedLFSSize
+                                               error:(NSError**)error;
 
 #if !TARGET_OS_IPHONE
 - (NSString*)pathForHookWithName:(NSString*)name;  // Returns nil if hook doesn't exist

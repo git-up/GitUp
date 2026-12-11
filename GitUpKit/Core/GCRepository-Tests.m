@@ -284,4 +284,125 @@
   [[NSFileManager defaultManager] removeItemAtPath:worktreePath error:NULL];
 }
 
+- (void)testExportBlobResolvingLFS_AndWorkingDirectoryResolution {
+  NSString* lfsOID = @"4d7a214614ab2935c943f9e0ff69d22eadbb8f32b1258daaa5e2ca24d17e2393";
+  NSMutableData* actualImageBytes = [NSMutableData dataWithLength:2048];
+  static const uint8_t kPNGHeader[] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
+  [actualImageBytes replaceBytesInRange:NSMakeRange(0, sizeof(kPNGHeader)) withBytes:kPNGHeader];
+  NSString* pointerText = [NSString stringWithFormat:@"version https://git-lfs.github.com/spec/v1\noid sha256:%@\nsize %lu\n",
+                                                     lfsOID,
+                                                     (unsigned long)actualImageBytes.length];
+
+  // Commit an LFS pointer file directly (without requiring git-lfs filter hook)
+  GCCommit* pointerCommit = [self makeCommitWithUpdatedFileAtPath:@"image.png" string:pointerText message:@"Add LFS pointer"];
+  XCTAssertNotNil(pointerCommit);
+  GCDiff* diff = [self.repository diffCommit:pointerCommit withCommit:self.commit3 filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertEqual(diff.deltas.count, 1U);
+  GCDiffDelta* delta = diff.deltas.firstObject;
+  NSString* pointerBlobSHA1 = delta.newFile.SHA1;
+  XCTAssertNotNil(pointerBlobSHA1);
+
+  NSString* tempDir = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+  XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:tempDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+
+  // 1. Missing local LFS object: raw pointer fallback vs no fallback (must also clean up stale file)
+  NSString* missingPath = [tempDir stringByAppendingPathComponent:@"missing.png"];
+  uint64_t expectedSize = 0;
+  NSError* error = nil;
+  GCLFSResolutionStatus status = [self.repository exportBlobWithSHA1:pointerBlobSHA1
+                                                              toPath:missingPath
+                                        resolvingLFSWithExpectedSize:&expectedSize
+                                                allowPointerFallback:YES
+                                                               error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_MissingObject);
+  XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:missingPath], [pointerText dataUsingEncoding:NSUTF8StringEncoding]);
+
+  status = [self.repository exportBlobWithSHA1:pointerBlobSHA1
+                                        toPath:missingPath
+                  resolvingLFSWithExpectedSize:&expectedSize
+                          allowPointerFallback:NO
+                                         error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_MissingObject);
+  XCTAssertNil(error);
+  XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
+  XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:missingPath]);
+
+  // 2. Populate local .git/lfs/objects/<aa>/<bb>/<oid> and verify resolution + same-size destination overwrite
+  NSString* lfsObjectDir = [[[[self.repository.repositoryPath stringByAppendingPathComponent:@"lfs"]
+      stringByAppendingPathComponent:@"objects"]
+      stringByAppendingPathComponent:[lfsOID substringWithRange:NSMakeRange(0, 2)]]
+      stringByAppendingPathComponent:[lfsOID substringWithRange:NSMakeRange(2, 2)]];
+  XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:lfsObjectDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+  NSString* lfsObjectPath = [lfsObjectDir stringByAppendingPathComponent:lfsOID];
+  XCTAssertTrue([actualImageBytes writeToFile:lfsObjectPath atomically:YES]);
+
+  NSString* resolvedExportPath = [tempDir stringByAppendingPathComponent:@"resolved.png"];
+  NSMutableData* staleSameSizeBytes = [NSMutableData dataWithLength:actualImageBytes.length];
+  memset(staleSameSizeBytes.mutableBytes, 0x7F, staleSameSizeBytes.length);
+  XCTAssertTrue([staleSameSizeBytes writeToFile:resolvedExportPath atomically:YES]);
+
+  status = [self.repository exportBlobWithSHA1:pointerBlobSHA1
+                                        toPath:resolvedExportPath
+                  resolvingLFSWithExpectedSize:&expectedSize
+                          allowPointerFallback:NO
+                                         error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:resolvedExportPath], actualImageBytes);
+
+  // 3. Linked worktree must resolve from the main repository's shared common lfs directory
+  NSString* worktreePath = [tempDir stringByAppendingPathComponent:@"linked-worktree"];
+  NSString* worktreeOutput = [self runGitCLTWithRepository:self.repository command:@"worktree", @"add", worktreePath, @"topic", nil];
+  XCTAssertNotNil(worktreeOutput);
+  GCRepository* worktreeRepository = [[GCRepository alloc] initWithExistingLocalRepository:worktreePath error:NULL];
+  XCTAssertNotNil(worktreeRepository);
+  NSString* worktreeExportPath = [tempDir stringByAppendingPathComponent:@"worktree-resolved.png"];
+  status = [worktreeRepository exportBlobWithSHA1:pointerBlobSHA1
+                                           toPath:worktreeExportPath
+                     resolvingLFSWithExpectedSize:NULL
+                             allowPointerFallback:NO
+                                            error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:worktreeExportPath], actualImageBytes);
+  worktreeRepository = nil;
+
+  // 4. Un-smudged working directory pointer file resolves to cached LFS object
+  NSString* resolvedWorkdirPath = nil;
+  status = [self.repository resolveWorkingDirectoryFile:@"image.png"
+                                        exportDirectory:tempDir
+                                           resolvedPath:&resolvedWorkdirPath
+                                        expectedLFSSize:&expectedSize
+                                                  error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqualObjects([resolvedWorkdirPath pathExtension], @"png");
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:resolvedWorkdirPath], actualImageBytes);
+
+  // 5. Custom relative lfs.storage directory (git-lfs resolves relative to common git dir)
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"lfs.storage" withValue:@"custom_rel_lfs" error:NULL]);
+  status = [self.repository exportBlobWithSHA1:pointerBlobSHA1
+                                        toPath:[tempDir stringByAppendingPathComponent:@"custom-missing.png"]
+                  resolvingLFSWithExpectedSize:NULL
+                          allowPointerFallback:NO
+                                         error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_MissingObject);
+
+  NSString* customRelObjectDir = [[[[self.repository.repositoryPath stringByAppendingPathComponent:@"custom_rel_lfs"]
+      stringByAppendingPathComponent:@"objects"]
+      stringByAppendingPathComponent:[lfsOID substringWithRange:NSMakeRange(0, 2)]]
+      stringByAppendingPathComponent:[lfsOID substringWithRange:NSMakeRange(2, 2)]];
+  XCTAssertTrue([[NSFileManager defaultManager] createDirectoryAtPath:customRelObjectDir withIntermediateDirectories:YES attributes:nil error:NULL]);
+  XCTAssertTrue([actualImageBytes writeToFile:[customRelObjectDir stringByAppendingPathComponent:lfsOID] atomically:YES]);
+  NSString* customResolvedPath = [tempDir stringByAppendingPathComponent:@"custom-resolved.png"];
+  status = [self.repository exportBlobWithSHA1:pointerBlobSHA1
+                                        toPath:customResolvedPath
+                  resolvingLFSWithExpectedSize:NULL
+                          allowPointerFallback:NO
+                                         error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:customResolvedPath], actualImageBytes);
+
+  [[NSFileManager defaultManager] removeItemAtPath:tempDir error:NULL];
+}
+
 @end

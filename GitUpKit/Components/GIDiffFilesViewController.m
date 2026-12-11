@@ -381,18 +381,52 @@ static NSImage* _untrackedImage = nil;
 
 - (NSString*)filePromiseProvider:(NSFilePromiseProvider*)filePromiseProvider fileNameForType:(NSString*)fileType {
   GCDiffDelta* delta = filePromiseProvider.userInfo;
-  NSString* SHA1 = [[self _SHA1ForDelta:delta] substringToIndex:7];
+  NSString* fullSHA1 = [self _SHA1ForDelta:delta];
+  if (fullSHA1.length < 7) {
+    return delta.canonicalPath.lastPathComponent;
+  }
+  NSString* shortSHA1 = [fullSHA1 substringToIndex:7];
   NSString* basename = delta.canonicalPath.stringByDeletingPathExtension.lastPathComponent;
   NSString* pathExtension = delta.canonicalPath.pathExtension;
-  NSString* filename = [[NSString stringWithFormat:@"%@ (%@)", basename, SHA1] stringByAppendingPathExtension:pathExtension];
-  return filename;
+  NSString* filename = [NSString stringWithFormat:@"%@ (%@)", basename, shortSHA1];
+  return pathExtension.length ? [filename stringByAppendingPathExtension:pathExtension] : filename;
 }
 
 - (void)filePromiseProvider:(NSFilePromiseProvider*)filePromiseProvider writePromiseToURL:(NSURL*)url completionHandler:(void (^)(NSError* errorOrNil))completionHandler {
   GCDiffDelta* delta = filePromiseProvider.userInfo;
+  GCRepository* repository = delta.diff.repository;
   NSString* SHA1 = [self _SHA1ForDelta:delta];
-  NSError* error;
-  BOOL success = [delta.diff.repository exportBlobWithSHA1:SHA1 toPath:url.path error:&error];
+  NSError* error = nil;
+  BOOL success = NO;
+  BOOL isWorkingDirectorySide = (delta.change == kGCFileDiffChange_Untracked) ||
+                                (((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) &&
+                                 (delta.change != kGCFileDiffChange_Deleted));
+  if (isWorkingDirectorySide) {
+    NSString* resolvedPath = nil;
+    GCLFSResolutionStatus status = [repository resolveWorkingDirectoryFile:delta.canonicalPath
+                                                           exportDirectory:nil
+                                                              resolvedPath:&resolvedPath
+                                                           expectedLFSSize:NULL
+                                                                     error:&error];
+    NSString* sourcePath = nil;
+    if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
+      sourcePath = resolvedPath;
+    } else if (status == kGCLFSResolutionStatus_MissingObject) {
+      sourcePath = [repository absolutePathForFile:delta.canonicalPath];
+    }
+    if (sourcePath) {
+      [[NSFileManager defaultManager] removeItemAtURL:url error:NULL];
+      success = [[NSFileManager defaultManager] copyItemAtPath:sourcePath toPath:url.path error:&error];
+    }
+  }
+  if (!success && SHA1) {
+    error = nil;
+    success = ([repository exportBlobWithSHA1:SHA1
+                                       toPath:url.path
+                 resolvingLFSWithExpectedSize:NULL
+                         allowPointerFallback:YES
+                                        error:&error] != kGCLFSResolutionStatus_Failed);
+  }
   completionHandler(success ? nil : error);
 }
 

@@ -18,16 +18,55 @@
 #endif
 
 #import <TargetConditionals.h>
+#import <copyfile.h>
 #import <pthread.h>
+#import <sys/clonefile.h>
+#import <sys/stat.h>
 #if !TARGET_OS_IPHONE
 #import <git2/sys/filter.h>
-#import <sys/stat.h>
 #endif
 
 #import "GCPrivate.h"
 
+#define kMaxGitLFSPointerSize 1024
+
 #if !TARGET_OS_IPHONE
-static const char* _GitLFSPath = "/usr/local/bin/git-lfs";
+static NSString* _gitLFSExecutablePath = nil;
+
+static BOOL _IsExecutableRegularFile(const char* path) {
+  struct stat info;
+  if (!path || (stat(path, &info) != 0) || S_ISDIR(info.st_mode)) {
+    return NO;
+  }
+  return (access(path, X_OK) == 0);
+}
+
+static NSString* _FindGitLFSExecutablePath(void) {
+  static const char* const kCandidatePaths[] = {
+      "/opt/homebrew/bin/git-lfs",
+      "/usr/local/bin/git-lfs",
+      "/opt/local/bin/git-lfs",
+      "/sw/bin/git-lfs"};
+  for (size_t i = 0; i < sizeof(kCandidatePaths) / sizeof(kCandidatePaths[0]); ++i) {
+    if (_IsExecutableRegularFile(kCandidatePaths[i])) {
+      return [NSString stringWithUTF8String:kCandidatePaths[i]];
+    }
+  }
+  const char* envPath = getenv("PATH");
+  if (envPath && envPath[0]) {
+    NSArray<NSString*>* directories = [[NSString stringWithUTF8String:envPath] componentsSeparatedByString:@":"];
+    for (NSString* directory in directories) {
+      if (directory.length == 0) {
+        continue;
+      }
+      NSString* candidate = [directory stringByAppendingPathComponent:@"git-lfs"];
+      if (_IsExecutableRegularFile(candidate.fileSystemRepresentation)) {
+        return candidate;
+      }
+    }
+  }
+  return nil;
+}
 #endif
 
 static inline BOOL _IsDirectoryWritable(const char* path) {
@@ -54,6 +93,153 @@ static inline NSString* _MakeDirectoryPath(const char* path) {
   return [[NSFileManager defaultManager] stringWithFileSystemRepresentation:path length:length];
 }
 
+static BOOL _IsValidLFSPointerKeyChar(char c) {
+  return ((c >= 'a') && (c <= 'z')) || ((c >= '0') && (c <= '9')) || (c == '.') || (c == '-');
+}
+
+static BOOL _IsLowercaseHexChar(char c) {
+  return ((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'f'));
+}
+
+static BOOL _ParseGitLFSPointer(const void* bytes, size_t length, NSString** outOID, uint64_t* outSize) {
+  if (!bytes || (length < 40) || (length >= kMaxGitLFSPointerSize)) {
+    return NO;
+  }
+  const char* ptr = (const char*)bytes;
+  if ((memcmp(ptr, "version ", 8) != 0) || (memchr(ptr, '\0', length) != NULL)) {
+    return NO;
+  }
+
+  BOOL hasValidVersion = NO;
+  BOOL hasValidSize = NO;
+  uint64_t parsedSize = 0;
+  NSString* parsedOID = nil;
+
+  size_t lineStart = 0;
+  NSUInteger lineIndex = 0;
+  while (lineStart < length) {
+    size_t lineEnd = lineStart;
+    while ((lineEnd < length) && (ptr[lineEnd] != '\n')) {
+      ++lineEnd;
+    }
+    size_t contentEnd = lineEnd;
+    if ((contentEnd > lineStart) && (ptr[contentEnd - 1] == '\r')) {
+      --contentEnd;
+    }
+    size_t lineLength = contentEnd - lineStart;
+    const char* line = ptr + lineStart;
+
+    if (lineLength == 0) {
+      return NO;
+    }
+
+    const char* space = (const char*)memchr(line, ' ', lineLength);
+    if (!space || (space == line)) {
+      return NO;
+    }
+    size_t keyLength = (size_t)(space - line);
+    for (size_t i = 0; i < keyLength; ++i) {
+      if (!_IsValidLFSPointerKeyChar(line[i])) {
+        return NO;
+      }
+    }
+    const char* value = space + 1;
+    size_t valueLength = lineLength - keyLength - 1;
+    if (valueLength == 0) {
+      return NO;
+    }
+
+    if (lineIndex == 0) {
+      static const char* const kSpecV1 = "https://git-lfs.github.com/spec/v1";
+      static const char* const kHawserV1 = "https://hawser.github.com/spec/v1";
+      if ((keyLength == 7) && (memcmp(line, "version", 7) == 0) &&
+          (((valueLength == strlen(kSpecV1)) && (memcmp(value, kSpecV1, valueLength) == 0)) ||
+           ((valueLength == strlen(kHawserV1)) && (memcmp(value, kHawserV1, valueLength) == 0)))) {
+        hasValidVersion = YES;
+      } else {
+        return NO;
+      }
+    } else if ((keyLength == 3) && (memcmp(line, "oid", 3) == 0)) {
+      if (parsedOID || (valueLength != 71) || (memcmp(value, "sha256:", 7) != 0)) {
+        return NO;
+      }
+      const char* hex = value + 7;
+      for (size_t i = 0; i < 64; ++i) {
+        if (!_IsLowercaseHexChar(hex[i])) {
+          return NO;
+        }
+      }
+      parsedOID = [[NSString alloc] initWithBytes:hex length:64 encoding:NSASCIIStringEncoding];
+    } else if ((keyLength == 4) && (memcmp(line, "size", 4) == 0)) {
+      if (hasValidSize || (valueLength > 20)) {
+        return NO;
+      }
+      uint64_t sizeAccumulator = 0;
+      for (size_t i = 0; i < valueLength; ++i) {
+        char c = value[i];
+        if ((c < '0') || (c > '9')) {
+          return NO;
+        }
+        uint64_t digit = (uint64_t)(c - '0');
+        if (sizeAccumulator > (UINT64_MAX - digit) / 10) {
+          return NO;
+        }
+        sizeAccumulator = sizeAccumulator * 10 + digit;
+      }
+      parsedSize = sizeAccumulator;
+      hasValidSize = YES;
+    }
+    ++lineIndex;
+
+    lineStart = lineEnd + 1;
+  }
+
+  if (!hasValidVersion || !parsedOID || !hasValidSize) {
+    return NO;
+  }
+  if (outOID) {
+    *outOID = parsedOID;
+  }
+  if (outSize) {
+    *outSize = parsedSize;
+  }
+  return YES;
+}
+
+static BOOL _WriteBytesToFileAtPath(const void* bytes, size_t length, NSString* path, NSError** error) {
+  const char* filePath = path.fileSystemRepresentation;
+  unlink(filePath);
+  int fd = open(filePath, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+  CHECK_POSIX_FUNCTION_CALL(return NO, fd, >= 0);
+  BOOL success = YES;
+  if (length > 0) {
+    ssize_t written = write(fd, bytes, length);
+    if ((written < 0) || ((size_t)written != length)) {
+      GC_SET_GENERIC_ERROR(@"%s", strerror(errno));
+      XLOG_DEBUG_UNREACHABLE();
+      success = NO;
+    }
+  }
+  close(fd);
+  return success;
+}
+
+static BOOL _CloneOrCopyFileAtPath(NSString* sourcePath, NSString* destinationPath, NSError** error) {
+  const char* src = sourcePath.fileSystemRepresentation;
+  const char* dst = destinationPath.fileSystemRepresentation;
+  unlink(dst);
+  if (clonefile(src, dst, 0) == 0) {
+    chmod(dst, S_IRUSR | S_IWUSR);
+    return YES;
+  }
+  if (copyfile(src, dst, NULL, COPYFILE_DATA) == 0) {
+    chmod(dst, S_IRUSR | S_IWUSR);
+    return YES;
+  }
+  CHECK_POSIX_FUNCTION_CALL(return NO, -1, == 0);
+  return NO;
+}
+
 #if !TARGET_OS_IPHONE
 
 static int _GitLFSApply(git_filter* self, void** payload, git_buf* to, const git_buf* from, const git_filter_source* src) {
@@ -71,8 +257,16 @@ static int _GitLFSApply(git_filter* self, void** payload, git_buf* to, const git
       }
       [arguments addObject:@"--"];
       [arguments addObject:GCFileSystemPathFromGitPath(git_filter_source_path(src))];
-      GCTask* task = [[GCTask alloc] initWithExecutablePath:[NSString stringWithUTF8String:_GitLFSPath]];
+      GCTask* task = [[GCTask alloc] initWithExecutablePath:_gitLFSExecutablePath];
       task.currentDirectoryPath = _MakeDirectoryPath(git_repository_workdir(git_filter_source_repo(src)));
+      NSString* lfsDirectory = [_gitLFSExecutablePath stringByDeletingLastPathComponent];
+      if (lfsDirectory.length) {
+        const char* currentPathEnv = getenv("PATH");
+        NSString* currentPath = currentPathEnv ? [NSString stringWithUTF8String:currentPathEnv] : @"/usr/bin:/bin:/usr/sbin:/sbin";
+        if (![[currentPath componentsSeparatedByString:@":"] containsObject:lfsDirectory]) {
+          task.additionalEnvironment = @{@"PATH" : [NSString stringWithFormat:@"%@:%@", lfsDirectory, currentPath]};
+        }
+      }
       int status;
       NSData* stdinData = [[NSData alloc] initWithBytesNoCopy:from->ptr length:from->size freeWhenDone:NO];
       NSData* stdoutData;
@@ -120,8 +314,8 @@ static int _GitLFSApply(git_filter* self, void** payload, git_buf* to, const git
   assert(git_libgit2_init() >= 1);
 
 #if !TARGET_OS_IPHONE
-  struct stat info;
-  if (lstat(_GitLFSPath, &info) == 0) {
+  _gitLFSExecutablePath = _FindGitLFSExecutablePath();
+  if (_gitLFSExecutablePath) {
     git_filter* filter = calloc(1, sizeof(git_filter));
     filter->version = GIT_FILTER_VERSION;
     filter->attributes = "filter=lfs";
@@ -342,6 +536,154 @@ static int _ReferenceForEachCallback(const char* refname, void* payload) {
     return NO;
   }
   return [self exportBlobWithOID:&oid toPath:path error:error];
+}
+
+static NSString* _LFSObjectPathInStorageDirectory(NSString* storageDirectory, NSString* lfsOID) {
+  if (!storageDirectory.length) {
+    return nil;
+  }
+  NSString* prefix1 = [lfsOID substringWithRange:NSMakeRange(0, 2)];
+  NSString* prefix2 = [lfsOID substringWithRange:NSMakeRange(2, 2)];
+  NSString* objectPath = [[[[storageDirectory stringByAppendingPathComponent:@"objects"] stringByAppendingPathComponent:prefix1] stringByAppendingPathComponent:prefix2] stringByAppendingPathComponent:lfsOID];
+  BOOL isDirectory = NO;
+  if ([[NSFileManager defaultManager] fileExistsAtPath:objectPath isDirectory:&isDirectory] && !isDirectory) {
+    return objectPath;
+  }
+  return nil;
+}
+
+- (NSString*)_localLFSObjectPathForOID:(NSString*)lfsOID {
+  if (lfsOID.length != 64) {
+    return nil;
+  }
+  NSString* commonDirectoryPath = _MakeDirectoryPath(git_repository_commondir(_private));
+  NSString* configuredStorage = [[self readConfigOptionForVariable:@"lfs.storage" error:NULL] value];
+  if (configuredStorage.length > 0) {
+    configuredStorage = configuredStorage.stringByExpandingTildeInPath;
+    if (configuredStorage.absolutePath) {
+      return _LFSObjectPathInStorageDirectory(configuredStorage, lfsOID);
+    }
+    // git-lfs resolves relative lfs.storage paths against the repository's common git directory.
+    NSString* commonRelativePath = _LFSObjectPathInStorageDirectory([commonDirectoryPath stringByAppendingPathComponent:configuredStorage], lfsOID);
+    if (commonRelativePath || !self.workingDirectoryPath) {
+      return commonRelativePath;
+    }
+    return _LFSObjectPathInStorageDirectory([self.workingDirectoryPath stringByAppendingPathComponent:configuredStorage], lfsOID);
+  }
+  return _LFSObjectPathInStorageDirectory([commonDirectoryPath stringByAppendingPathComponent:@"lfs"], lfsOID);
+}
+
+- (GCLFSResolutionStatus)exportBlobWithSHA1:(NSString*)sha1
+                                     toPath:(NSString*)path
+               resolvingLFSWithExpectedSize:(uint64_t*)expectedLFSSize
+                       allowPointerFallback:(BOOL)allowPointerFallback
+                                      error:(NSError**)error {
+  if (expectedLFSSize) {
+    *expectedLFSSize = 0;
+  }
+  git_oid oid;
+  if (!GCGitOIDFromSHA1(sha1, &oid, error)) {
+    return kGCLFSResolutionStatus_Failed;
+  }
+  git_blob* blob = NULL;
+  CALL_LIBGIT2_FUNCTION_RETURN(kGCLFSResolutionStatus_Failed, git_blob_lookup, &blob, self.private, &oid);
+
+  GCLFSResolutionStatus status = kGCLFSResolutionStatus_Failed;
+  const void* rawBytes = git_blob_rawcontent(blob);
+  size_t rawSize = (size_t)git_blob_rawsize(blob);
+  NSString* lfsOID = nil;
+  uint64_t lfsSize = 0;
+  if (_ParseGitLFSPointer(rawBytes, rawSize, &lfsOID, &lfsSize)) {
+    if (expectedLFSSize) {
+      *expectedLFSSize = lfsSize;
+    }
+    NSString* localObjectPath = [self _localLFSObjectPathForOID:lfsOID];
+    if (localObjectPath) {
+      if (_CloneOrCopyFileAtPath(localObjectPath, path, error)) {
+        status = kGCLFSResolutionStatus_Resolved;
+      }
+    } else if (allowPointerFallback) {
+      if (_WriteBytesToFileAtPath(rawBytes, rawSize, path, error)) {
+        status = kGCLFSResolutionStatus_MissingObject;
+      }
+    } else {
+      unlink(path.fileSystemRepresentation);
+      status = kGCLFSResolutionStatus_MissingObject;
+    }
+  } else if (_WriteBytesToFileAtPath(rawBytes, rawSize, path, error)) {
+    status = kGCLFSResolutionStatus_NotLFS;
+  }
+
+  git_blob_free(blob);
+  return status;
+}
+
+- (GCLFSResolutionStatus)resolveWorkingDirectoryFile:(NSString*)path
+                                     exportDirectory:(NSString*)exportDirectory
+                                        resolvedPath:(NSString**)resolvedPath
+                                     expectedLFSSize:(uint64_t*)expectedLFSSize
+                                               error:(NSError**)error {
+  if (resolvedPath) {
+    *resolvedPath = nil;
+  }
+  if (expectedLFSSize) {
+    *expectedLFSSize = 0;
+  }
+  NSString* fullPath = [self absolutePathForFile:path];
+  if (!fullPath) {
+    GC_SET_GENERIC_ERROR(@"Repository has no working directory");
+    return kGCLFSResolutionStatus_Failed;
+  }
+  struct stat fileInfo;
+  CALL_POSIX_FUNCTION_RETURN(kGCLFSResolutionStatus_Failed, stat, fullPath.fileSystemRepresentation, &fileInfo);
+  if ((fileInfo.st_size == 0) || (fileInfo.st_size >= kMaxGitLFSPointerSize)) {
+    if (resolvedPath) {
+      *resolvedPath = fullPath;
+    }
+    return kGCLFSResolutionStatus_NotLFS;
+  }
+
+  int fd = open(fullPath.fileSystemRepresentation, O_RDONLY);
+  CHECK_POSIX_FUNCTION_CALL(return kGCLFSResolutionStatus_Failed, fd, >= 0);
+  char buffer[kMaxGitLFSPointerSize];
+  ssize_t bytesRead = read(fd, buffer, (size_t)fileInfo.st_size);
+  close(fd);
+  if (bytesRead < 0) {
+    CHECK_POSIX_FUNCTION_CALL(return kGCLFSResolutionStatus_Failed, -1, == 0);
+  }
+
+  NSString* lfsOID = nil;
+  uint64_t lfsSize = 0;
+  if (!_ParseGitLFSPointer(buffer, (size_t)bytesRead, &lfsOID, &lfsSize)) {
+    if (resolvedPath) {
+      *resolvedPath = fullPath;
+    }
+    return kGCLFSResolutionStatus_NotLFS;
+  }
+
+  if (expectedLFSSize) {
+    *expectedLFSSize = lfsSize;
+  }
+  NSString* localObjectPath = [self _localLFSObjectPathForOID:lfsOID];
+  if (!localObjectPath) {
+    return kGCLFSResolutionStatus_MissingObject;
+  }
+  if (exportDirectory.length > 0) {
+    NSString* exportedPath = [exportDirectory stringByAppendingPathComponent:lfsOID];
+    NSString* extension = path.pathExtension;
+    if (extension.length > 0) {
+      exportedPath = [exportedPath stringByAppendingPathExtension:extension];
+    }
+    if (!_CloneOrCopyFileAtPath(localObjectPath, exportedPath, error)) {
+      return kGCLFSResolutionStatus_Failed;
+    }
+    if (resolvedPath) {
+      *resolvedPath = exportedPath;
+    }
+  } else if (resolvedPath) {
+    *resolvedPath = localObjectPath;
+  }
+  return kGCLFSResolutionStatus_Resolved;
 }
 
 #if !TARGET_OS_IPHONE
