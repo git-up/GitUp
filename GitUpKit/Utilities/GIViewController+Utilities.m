@@ -498,7 +498,11 @@
     if (oldExtension.length) {
       oldPath = [oldPath stringByAppendingPathExtension:oldExtension];
     }
-    if (![self.repository exportBlobWithSHA1:delta.oldFile.SHA1 toPath:oldPath error:&error]) {
+    if ([self.repository exportBlobWithSHA1:delta.oldFile.SHA1
+                                     toPath:oldPath
+               resolvingLFSWithExpectedSize:NULL
+                       allowPointerFallback:YES
+                                      error:&error] == kGCLFSResolutionStatus_Failed) {
       [self presentError:error];
       return;
     }
@@ -506,14 +510,28 @@
 
     NSString* newPath;
     if ((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) {
-      newPath = [self.repository absolutePathForFile:delta.newFile.path];
+      NSString* resolvedPath = nil;
+      GCLFSResolutionStatus status = [self.repository resolveWorkingDirectoryFile:delta.newFile.path
+                                                                  exportDirectory:GILaunchServicesLocator.diffTemporaryDirectoryPath
+                                                                     resolvedPath:&resolvedPath
+                                                                  expectedLFSSize:NULL
+                                                                            error:NULL];
+      if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
+        newPath = resolvedPath;
+      } else {
+        newPath = [self.repository absolutePathForFile:delta.newFile.path];
+      }
     } else {
       newPath = [GILaunchServicesLocator.diffTemporaryDirectoryPath stringByAppendingPathComponent:delta.newFile.SHA1];
       NSString* newExtension = delta.newFile.path.pathExtension;
       if (newExtension.length) {
         newPath = [newPath stringByAppendingPathExtension:newExtension];
       }
-      if (![self.repository exportBlobWithSHA1:delta.newFile.SHA1 toPath:newPath error:&error]) {
+      if ([self.repository exportBlobWithSHA1:delta.newFile.SHA1
+                                       toPath:newPath
+                 resolvingLFSWithExpectedSize:NULL
+                         allowPointerFallback:YES
+                                        error:&error] == kGCLFSResolutionStatus_Failed) {
         [self presentError:error];
         return;
       }
@@ -843,7 +861,12 @@
         }
         NSString* oldSHA1 = delta.oldFile.SHA1;
         XLOG_DEBUG_CHECK(oldSHA1 || (delta.change == kGCFileDiffChange_Added));
-        if ((oldSHA1 && ![self.repository exportBlobWithSHA1:oldSHA1 toPath:oldPath2 error:&error]) || (!oldSHA1 && ![[NSData data] writeToFile:oldPath2 options:0 error:&error])) {
+        if ((oldSHA1 && ([self.repository exportBlobWithSHA1:oldSHA1
+                                                      toPath:oldPath2
+                                resolvingLFSWithExpectedSize:NULL
+                                        allowPointerFallback:YES
+                                                       error:&error] == kGCLFSResolutionStatus_Failed)) ||
+            (!oldSHA1 && ![[NSData data] writeToFile:oldPath2 options:0 error:&error])) {
           [self presentError:error];
           return;
         }
@@ -855,7 +878,12 @@
         }
         NSString* newSHA1 = delta.newFile.SHA1;
         XLOG_DEBUG_CHECK(newSHA1 || (delta.change == kGCFileDiffChange_Deleted));
-        if ((newSHA1 && ![self.repository exportBlobWithSHA1:newSHA1 toPath:newPath2 error:&error]) || (!newSHA1 && ![[NSData data] writeToFile:newPath2 options:0 error:&error])) {
+        if ((newSHA1 && ([self.repository exportBlobWithSHA1:newSHA1
+                                                      toPath:newPath2
+                                resolvingLFSWithExpectedSize:NULL
+                                        allowPointerFallback:YES
+                                                       error:&error] == kGCLFSResolutionStatus_Failed)) ||
+            (!newSHA1 && ![[NSData data] writeToFile:newPath2 options:0 error:&error])) {
           [self presentError:error];
           return;
         }
