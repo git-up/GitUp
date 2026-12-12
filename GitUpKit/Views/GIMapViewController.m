@@ -34,6 +34,8 @@
 #define kPersistentViewStateKey_ShowRemoteBranchTips kPersistentViewStateKeyNamespace @"ShowRemoteBranchTips"
 #define kPersistentViewStateKey_ShowStaleBranchTips kPersistentViewStateKeyNamespace @"ShowStaleBranchTips"
 
+#define kPersistentViewStateKey_BranchesOfInterest kPersistentViewStateKeyNamespace @"BranchesOfInterest"
+
 #define kPersistentViewStateKey_HideTagLabels kPersistentViewStateKeyNamespace @"HideTagLabels"
 #define kPersistentViewStateKey_ShowBranchLabels kPersistentViewStateKeyNamespace @"ShowBranchLabels"
 
@@ -79,6 +81,8 @@
     _hidesTagTips = ![[self.repository userInfoForKey:kPersistentViewStateKey_ShowTagTips] boolValue];
     _hidesRemoteBranchTips = ![[self.repository userInfoForKey:kPersistentViewStateKey_ShowRemoteBranchTips] boolValue];
     _hidesStaleBranchTips = ![[self.repository userInfoForKey:kPersistentViewStateKey_ShowStaleBranchTips] boolValue];
+    NSArray* branches = [self.repository userInfoForKey:kPersistentViewStateKey_BranchesOfInterest];
+    _branchesOfInterest = [branches isKindOfClass:[NSArray class]] ? [NSSet setWithArray:branches] : nil;
   }
   return self;
 }
@@ -123,6 +127,94 @@
   }
 }
 
+// The branch must belong to the history, which may be a snapshot with its own HEAD
+- (BOOL)_isStaleBranch:(GCBranch*)branch inHistory:(GCHistory*)history {
+  GCHistoryCommit* commit = [(GCHistoryLocalBranch*)branch tipCommit];
+  return (commit.timeIntervalSinceReferenceDate < [NSDate timeIntervalSinceReferenceDate] - kGIGraphStaleBranchInterval) && ![history.HEADCommit isEqualToCommit:commit];
+}
+
+- (BOOL)_canShowBranch:(GCBranch*)branch inHistory:(GCHistory*)history {
+  if (_forceShowAllTips) {
+    return YES;
+  }
+  if (_hidesRemoteBranchTips && [branch isKindOfClass:[GCRemoteBranch class]]) {
+    return NO;
+  }
+  return !_hidesStaleBranchTips || ![self _isStaleBranch:branch inHistory:history];
+}
+
+- (BOOL)canShowBranch:(GCBranch*)branch {
+  return [self _canShowBranch:branch inHistory:self.repository.history];
+}
+
+- (NSString*)branchGroupForBranch:(GCBranch*)branch {
+  if ([branch isKindOfClass:[GCRemoteBranch class]]) {
+    return [NSString stringWithFormat:@"refs/remotes/%@/", [(GCRemoteBranch*)branch remoteName]];
+  }
+  return @"refs/heads/";
+}
+
+- (BOOL)_isBranchOfInterest:(GCBranch*)branch {
+  return [_branchesOfInterest containsObject:branch.fullName] || [_branchesOfInterest containsObject:[self branchGroupForBranch:branch]];
+}
+
+// Returns nil if the map must not be restricted
+- (NSArray*)_tipCommitsOfInterestInHistory:(GCHistory*)history {
+  if (_forceShowAllTips || !_branchesOfInterest) {
+    return nil;
+  }
+  NSMutableArray* commits = [[NSMutableArray alloc] init];
+  BOOL restricted = NO;
+  for (GCHistoryLocalBranch* branch in history.localBranches) {
+    if (![self _canShowBranch:branch inHistory:history]) {
+      continue;
+    }
+    if (![self _isBranchOfInterest:branch]) {
+      restricted = YES;
+    } else if (branch.tipCommit) {
+      [commits addObject:branch.tipCommit];
+
+      // Upstreams are shown along with local branches if remote branches cannot be chosen
+      if (_hidesRemoteBranchTips) {
+        GCBranch* upstream = branch.upstream;
+        GCHistoryCommit* upstreamTip = [(GCHistoryLocalBranch*)upstream tipCommit];
+        if (upstreamTip && (!_hidesStaleBranchTips || ![self _isStaleBranch:upstream inHistory:history])) {
+          [commits addObject:upstreamTip];
+        }
+      }
+    }
+  }
+  for (GCHistoryRemoteBranch* branch in history.remoteBranches) {
+    if (![self _canShowBranch:branch inHistory:history]) {
+      continue;
+    }
+    if (![self _isBranchOfInterest:branch]) {
+      restricted = YES;
+    } else if (branch.tipCommit) {
+      [commits addObject:branch.tipCommit];
+    }
+  }
+  return restricted ? commits : nil;  // An empty array restricts the map to HEAD
+}
+
+// Returns the full names of the branches whose names must not be shown on the commits of the restricted map
+- (NSSet*)_hiddenBranchNamesInHistory:(GCHistory*)history {
+  NSMutableSet* names = [[NSMutableSet alloc] init];
+  GCBranch* headBranch = history.HEADBranch;
+  for (GCHistoryLocalBranch* branch in history.localBranches) {
+    if (![self _isBranchOfInterest:branch] && ![branch isEqualToBranch:headBranch]) {
+      [names addObject:branch.fullName];
+    }
+  }
+  // Upstream names are drawn separately beneath their local branches
+  for (GCHistoryRemoteBranch* branch in history.remoteBranches) {
+    if (_hidesRemoteBranchTips || ![self _isBranchOfInterest:branch]) {
+      [names addObject:branch.fullName];
+    }
+  }
+  return names;
+}
+
 - (void)_reloadMap:(BOOL)force {
   GINode* focus = nil;
   GCHistoryCommit* selectedCommit = _graphView.selectedCommit;
@@ -146,11 +238,15 @@
   CFAbsoluteTime time = CFAbsoluteTimeGetCurrent();
   if (_previewHistory) {
     if (force || (_graphView.graph.history != _previewHistory)) {
-      _graphView.graph = [[GIGraph alloc] initWithHistory:_previewHistory options:options];
+      NSArray* tipCommits = [self _tipCommitsOfInterestInHistory:_previewHistory];
+      _graphView.hiddenBranchNames = tipCommits ? [self _hiddenBranchNamesInHistory:_previewHistory] : nil;
+      _graphView.graph = [[GIGraph alloc] initWithHistory:_previewHistory options:options tipCommits:tipCommits];
       [_delegate mapViewControllerDidReloadGraph:self];
     }
   } else {
-    _graphView.graph = [[GIGraph alloc] initWithHistory:self.repository.history options:options];
+    NSArray* tipCommits = [self _tipCommitsOfInterestInHistory:self.repository.history];
+    _graphView.hiddenBranchNames = tipCommits ? [self _hiddenBranchNamesInHistory:self.repository.history] : nil;
+    _graphView.graph = [[GIGraph alloc] initWithHistory:self.repository.history options:options tipCommits:tipCommits];
     [_delegate mapViewControllerDidReloadGraph:self];
   }
   XLOG_VERBOSE(@"Graph regenerated for \"%@\" in %.3f seconds", self.repository.repositoryPath, CFAbsoluteTimeGetCurrent() - time);
@@ -247,9 +343,17 @@
 - (void)setForceShowAllTips:(BOOL)flag {
   if (flag != _forceShowAllTips) {
     _forceShowAllTips = flag;
-    if (_hidesTagTips || _hidesRemoteBranchTips || _hidesStaleBranchTips) {
+    if (_hidesTagTips || _hidesRemoteBranchTips || _hidesStaleBranchTips || _branchesOfInterest) {
       [self _reloadMap:YES];
     }
+  }
+}
+
+- (void)setBranchesOfInterest:(NSSet<NSString*>*)branches {
+  if ((branches != _branchesOfInterest) && ![branches isEqualToSet:_branchesOfInterest]) {
+    _branchesOfInterest = [branches copy];
+    [self.repository setUserInfo:[_branchesOfInterest.allObjects sortedArrayUsingSelector:@selector(compare:)] forKey:kPersistentViewStateKey_BranchesOfInterest];
+    [self _reloadMap:YES];
   }
 }
 

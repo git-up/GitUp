@@ -122,6 +122,7 @@ static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
   [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidResignKeyNotification object:nil];
   [[NSNotificationCenter defaultCenter] removeObserver:self name:NSWindowDidBecomeKeyNotification object:nil];
 
+  [_hiddenBranchNames release];
   [_graph release];
   [_dateFormatter release];
 
@@ -223,6 +224,15 @@ static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
   _showsBranchLabels = flag;
 
   [self setNeedsDisplay:YES];
+}
+
+- (void)setHiddenBranchNames:(NSSet<NSString*>*)names {
+  if (names != _hiddenBranchNames) {
+    [_hiddenBranchNames release];
+    _hiddenBranchNames = [names copy];
+
+    [self setNeedsDisplay:YES];
+  }
 }
 
 #pragma mark - Utilities
@@ -1034,7 +1044,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
   }
 }
 
-static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranch* branch, NSColor* color, GIGraphOptions options) {
+static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranch* branch, NSColor* color, GIGraphOptions options, NSSet* hiddenBranchNames) {
   // Cache common format for multiline string
   static NSMutableDictionary* multilineTitleAttributes = nil;
   if (multilineTitleAttributes == nil) {
@@ -1062,6 +1072,9 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   [multilineTitle beginEditing];
 
   for (GCHistoryLocalBranch* localBranch in branch.localBranches) {
+    if ([hiddenBranchNames containsObject:localBranch.fullName]) {
+      continue;
+    }
     NSString* branchName = localBranch.name;
     NSRange branchNameRange = NSMakeRange(multilineTitle.length, branchName.length);
     _AppendAttributedString((CFMutableAttributedStringRef)multilineTitle, [NSString stringWithFormat:@"%@\n", branchName], multilineTitleAttributes);
@@ -1080,7 +1093,12 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
     _AppendAttributedString((CFMutableAttributedStringRef)multilineTitle, @"\n", nil);
   }
 
+  BOOL hasRemoteBranches = NO;
   for (GCHistoryRemoteBranch* remoteBranch in branch.remoteBranches) {
+    if ([hiddenBranchNames containsObject:remoteBranch.fullName]) {
+      continue;
+    }
+    hasRemoteBranches = YES;
     NSString* branchName = remoteBranch.branchName;
     _AppendAttributedString((CFMutableAttributedStringRef)multilineTitle, [NSString stringWithFormat:@"%@\n", remoteBranch.name], multilineTitleAttributes);
     NSRange branchNameRange = NSMakeRange(multilineTitle.length - branchName.length - 1, branchName.length);  // -1 to exclude '\n'
@@ -1088,7 +1106,7 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
     [multilineTitle addAttribute:NSForegroundColorAttributeName value:darkColor range:branchNameRange];
   }
 
-  if (branch.remoteBranches.count) {
+  if (hasRemoteBranches) {
     _AppendAttributedString((CFMutableAttributedStringRef)multilineTitle, @"\n", nil);
   }
 
@@ -1223,7 +1241,7 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   CFRelease(framesetter);
 }
 
-static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* node, NSDictionary* tagAttributes, NSDictionary* branchAttributes) {
+static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* node, NSDictionary* tagAttributes, NSDictionary* branchAttributes, NSSet* hiddenBranchNames) {
   GCHistoryCommit* commit = node.commit;
 
   // Generate text
@@ -1245,6 +1263,9 @@ static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* 
   if (branchAttributes) {
     NSUInteger index = 0;
     for (GCHistoryLocalBranch* branch in commit.localBranches) {
+      if ([hiddenBranchNames containsObject:branch.fullName]) {
+        continue;
+      }
       if (separator == NSNotFound) {
         separator = label.length;
         if (separator) {
@@ -1258,6 +1279,9 @@ static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* 
       ++index;
     }
     for (GCHistoryRemoteBranch* branch in commit.remoteBranches) {
+      if ([hiddenBranchNames containsObject:branch.fullName]) {
+        continue;
+      }
       if (separator == NSNotFound) {
         separator = label.length;
         if (separator) {
@@ -1782,7 +1806,8 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
 #endif
         _DrawNodeLabels(context, x, y, node,
                         _showsTagLabels && (node.layer.index > 0) ? tagAttributes : nil,
-                        _showsBranchLabels && (node.layer.index > 0) ? branchAttributes : nil);
+                        _showsBranchLabels && (node.layer.index > 0) ? branchAttributes : nil,
+                        _hiddenBranchNames);
       }
     }
   }
@@ -1822,7 +1847,7 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
       GINode* node = branch.tipNode;
       CGFloat x = CONVERT_X(node.x);
       CGFloat y = CONVERT_Y(offset - node.layer.y);
-      _DrawBranchTitle(context, x, y, &previousBranchCorner, branch, node.primaryLine.color, graphOptions);
+      _DrawBranchTitle(context, x, y, &previousBranchCorner, branch, node.primaryLine.color, graphOptions, _hiddenBranchNames);
     }
   }
 
