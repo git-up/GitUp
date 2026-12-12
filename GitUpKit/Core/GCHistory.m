@@ -642,6 +642,79 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
 
 @end
 
+// Equivalent of git_branch_upstream_name() working from a shared config snapshot and a cache of loaded remotes.
+// The libgit2 function snapshots the entire config on every call (twice when the upstream is on a remote),
+// which makes its cost proportional to (branches x config size) and takes seconds on repositories with hundreds of branches.
+static NSString* _UpstreamNameForLocalBranch(git_repository* repository, git_config* config, NSMutableDictionary* remotes, const char* referenceName) {
+  static const char prefix[] = "refs/heads/";
+  XLOG_DEBUG_CHECK(!strncmp(referenceName, prefix, sizeof(prefix) - 1));
+  const char* branchName = referenceName + sizeof(prefix) - 1;
+
+  // Read "branch.<name>.remote" and "branch.<name>.merge" (the returned strings are owned by the config snapshot)
+  const char* values[2] = {NULL, NULL};
+  for (size_t i = 0; i < 2; ++i) {
+    char* key = NULL;
+    int length = i ? asprintf(&key, "branch.%s.merge", branchName) : asprintf(&key, "branch.%s.remote", branchName);
+    if (length < 0) {
+      return nil;
+    }
+    int status = git_config_get_string(&values[i], config, key);
+    free(key);
+    if (status != GIT_OK) {
+      if (status != GIT_ENOTFOUND) {
+        LOG_LIBGIT2_ERROR(status);  // Don't fail because of corrupted config
+      }
+      return nil;
+    }
+    if (!values[i] || !values[i][0]) {
+      return nil;
+    }
+  }
+  const char* remoteName = values[0];
+  const char* mergeName = values[1];
+
+  // Upstream is a local branch
+  if (!strcmp(remoteName, ".")) {
+    return [NSString stringWithUTF8String:mergeName];
+  }
+
+  // Upstream is on a remote: map it to the remote-tracking branch using the fetch refspecs of the remote
+  NSString* remoteKey = [NSString stringWithUTF8String:remoteName];
+  if (remoteKey == nil) {
+    return nil;
+  }
+  NSValue* remoteValue = [remotes objectForKey:remoteKey];
+  if (remoteValue == nil) {
+    git_remote* newRemote = NULL;
+    int status = git_remote_lookup(&newRemote, repository, remoteName);
+    if ((status != GIT_OK) && (status != GIT_ENOTFOUND)) {
+      LOG_LIBGIT2_ERROR(status);
+    }
+    remoteValue = [NSValue valueWithPointer:newRemote];  // Cache failures too
+    [remotes setObject:remoteValue forKey:remoteKey];
+  }
+  git_remote* remote = remoteValue.pointerValue;
+  if (remote == NULL) {
+    return nil;
+  }
+  NSString* upstreamName = nil;
+  for (size_t i = 0, count = git_remote_refspec_count(remote); i < count; ++i) {
+    const git_refspec* refspec = git_remote_get_refspec(remote, i);
+    if ((git_refspec_direction(refspec) == GIT_DIRECTION_FETCH) && git_refspec_src_matches(refspec, mergeName)) {
+      git_buf buffer = {0};
+      int status = git_refspec_transform(&buffer, refspec, mergeName);
+      if (status == GIT_OK) {
+        upstreamName = [NSString stringWithUTF8String:buffer.ptr];
+      } else {
+        LOG_LIBGIT2_ERROR(status);
+      }
+      git_buf_free(&buffer);
+      break;
+    }
+  }
+  return upstreamName;
+}
+
 @implementation GCRepository (GCHistory)
 
 #pragma mark - Repository
@@ -706,6 +779,8 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
   NSMutableArray* leaves = history.leaves;
   NSMutableArray* addedCommits = nil;
   NSMutableArray* removedCommits = nil;
+  git_config* upstreamConfig = NULL;
+  NSMutableDictionary* upstreamRemotes = [[NSMutableDictionary alloc] init];
 
   // Reset output arguments
   if (outReferencesDidChange) {
@@ -718,18 +793,8 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
     *outRemovedCommits = nil;
   }
 
-  // Load local config
-  if (!snapshot) {
-    NSDictionary* config = nil;
-    NSArray* options = [self readConfigForLevel:kGCConfigLevel_Local error:error];
-    if (options == nil) {
-      goto cleanup;
-    }
-    config = [NSMutableDictionary dictionary];
-    for (GCConfigOption* option in options) {
-      [(NSMutableDictionary*)config setObject:option.value forKey:option.variable];  // TODO: Handle duplicate config entries for the same variable
-    }
-  }
+  // Take a single config snapshot to resolve the upstreams of all local branches
+  CALL_LIBGIT2_FUNCTION_GOTO(cleanup, git_repository_config_snapshot, &upstreamConfig, self.private);
 
   // Initialize MD5
   CC_MD5_CTX md5Context;
@@ -813,7 +878,7 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
       if (commit) {
         GCCommit* referenceCommit = [[GCCommit alloc] initWithRepository:self commit:commit];
         GCTagAnnotation* referenceAnnotation = tag ? [[GCTagAnnotation alloc] initWithRepository:self tag:tag] : nil;
-        git_buf upstreamName = {0};
+        NSString* upstreamName = nil;
         if (git_reference_is_tag(reference)) {
           referenceObject = [[GCHistoryTag alloc] initWithRepository:self reference:reference];
           [tags addObject:referenceObject];
@@ -825,10 +890,7 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
             headBranch = (GCHistoryLocalBranch*)referenceObject;
           }
 
-          int status = gitup_branch_upstream_name(&upstreamName, self.private, git_reference_name(reference));
-          if ((status != GIT_OK) && (status != GIT_ENOTFOUND)) {
-            LOG_LIBGIT2_ERROR(status);  // Don't fail because of corrupted config
-          }
+          upstreamName = _UpstreamNameForLocalBranch(self.private, upstreamConfig, upstreamRemotes, git_reference_name(reference));
         } else if (git_reference_is_remote(reference)) {
           referenceObject = [[GCHistoryRemoteBranch alloc] initWithRepository:self reference:reference];
           [remoteBranches addObject:referenceObject];
@@ -839,17 +901,17 @@ static const void* _associatedObjectUpstreamNameKey = &_associatedObjectUpstream
           [tips addObject:referenceCommit];
           objc_setAssociatedObject(referenceObject, _associatedObjectCommitKey, referenceCommit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);  // Must be retained since commit is not necessarily retained by tips set
           objc_setAssociatedObject(referenceObject, _associatedObjectAnnotationKey, referenceAnnotation, OBJC_ASSOCIATION_RETAIN_NONATOMIC);  // Must be retained since commit is not necessarily retained by tips set
-          if (upstreamName.ptr) {
-            objc_setAssociatedObject(referenceObject, _associatedObjectUpstreamNameKey, [NSString stringWithUTF8String:upstreamName.ptr], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+          if (upstreamName) {
+            objc_setAssociatedObject(referenceObject, _associatedObjectUpstreamNameKey, upstreamName, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
           }
 
           CC_MD5_Update(md5ContextPtr, git_reference_name(reference), (CC_LONG)strlen(git_reference_name(reference)));
           CC_MD5_Update(md5ContextPtr, git_commit_id(commit), sizeof(git_oid));
-          if (upstreamName.ptr) {
-            CC_MD5_Update(md5ContextPtr, upstreamName.ptr, (CC_LONG)upstreamName.size);
+          if (upstreamName) {
+            const char* upstreamNameUTF8 = upstreamName.UTF8String;
+            CC_MD5_Update(md5ContextPtr, upstreamNameUTF8, (CC_LONG)strlen(upstreamNameUTF8));
           }
         }
-        git_buf_free(&upstreamName);
         if (referenceAnnotation) {
           [referenceAnnotation release];
         }
@@ -1181,6 +1243,11 @@ cleanup:
   [tags release];
   [localBranches release];
   [remoteBranches release];
+  for (NSValue* value in upstreamRemotes.objectEnumerator) {
+    git_remote_free(value.pointerValue);
+  }
+  [upstreamRemotes release];
+  git_config_free(upstreamConfig);
   git_revwalk_free(walker);
   git_reference_free(headReference);
   return success;

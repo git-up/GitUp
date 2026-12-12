@@ -470,6 +470,71 @@
   XCTAssertEqualObjects(commits2, array2);
 }
 
+- (void)testHistory_Upstreams {
+  BOOL referencesDidChange;
+  GCHistoryLocalBranch* (^findLocalBranch)(GCHistory*, NSString*) = ^GCHistoryLocalBranch*(GCHistory* history, NSString* name) {
+    for (GCHistoryLocalBranch* branch in history.localBranches) {
+      if ([branch.name isEqualToString:name]) {
+        return branch;
+      }
+    }
+    return nil;
+  };
+
+  // Create local branches, a remote and a remote-tracking branch
+  XCTAssertNotNil([self.repository createLocalBranchFromCommit:self.initialCommit withName:@"local" force:NO error:NULL]);
+  XCTAssertNotNil([self.repository createLocalBranchFromCommit:self.initialCommit withName:@"remote" force:NO error:NULL]);
+  XCTAssertNotNil([self.repository createLocalBranchFromCommit:self.initialCommit withName:@"broken" force:NO error:NULL]);
+  XCTAssertNotNil([self.repository addRemoteWithName:@"origin" url:GCURLFromGitURL(@"file:///nowhere") error:NULL]);
+  XCTAssertNotNil([self.repository createDirectReferenceWithFullName:@"refs/remotes/origin/master" target:self.initialCommit force:NO error:NULL]);
+
+  // Check history without any upstream
+  GCHistory* history = [self.repository loadHistoryUsingSorting:kGCHistorySorting_None error:NULL];
+  XCTAssertNotNil(history);
+  XCTAssertEqual(history.localBranches.count, 4);
+  XCTAssertEqual(history.remoteBranches.count, 1);
+  GCHistoryRemoteBranch* remoteMaster = history.remoteBranches[0];
+  XCTAssertEqualObjects(remoteMaster.name, @"origin/master");
+  for (GCHistoryLocalBranch* branch in history.localBranches) {
+    XCTAssertNil(branch.upstream);
+  }
+
+  // Reload history without changes
+  XCTAssertTrue([self.repository reloadHistory:history referencesDidChange:&referencesDidChange addedCommits:NULL removedCommits:NULL error:NULL]);
+  XCTAssertFalse(referencesDidChange);
+
+  // Configure a local upstream, a remote upstream, an upstream on a missing remote and an upstream not matching any fetch refspec
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.local.remote" withValue:@"." error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.local.merge" withValue:@"refs/heads/master" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.remote.remote" withValue:@"origin" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.remote.merge" withValue:@"refs/heads/master" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.broken.remote" withValue:@"missing" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.broken.merge" withValue:@"refs/heads/master" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.master.remote" withValue:@"origin" error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.master.merge" withValue:@"refs/tags/master" error:NULL]);
+
+  // Reload history and check upstreams
+  XCTAssertTrue([self.repository reloadHistory:history referencesDidChange:&referencesDidChange addedCommits:NULL removedCommits:NULL error:NULL]);
+  XCTAssertTrue(referencesDidChange);
+  remoteMaster = history.remoteBranches[0];
+  XCTAssertEqualObjects(findLocalBranch(history, @"local").upstream, findLocalBranch(history, @"master"));
+  XCTAssertEqualObjects(findLocalBranch(history, @"remote").upstream, remoteMaster);
+  XCTAssertNil(findLocalBranch(history, @"broken").upstream);
+  XCTAssertNil(findLocalBranch(history, @"master").upstream);
+
+  // Check upstreams match the ones looked up directly
+  for (GCHistoryLocalBranch* branch in history.localBranches) {
+    XCTAssertEqualObjects(branch.upstream, [self.repository lookupUpstreamForLocalBranch:branch error:NULL]);
+  }
+
+  // Remove an upstream and reload history
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"branch.remote.merge" withValue:nil error:NULL]);
+  XCTAssertTrue([self.repository reloadHistory:history referencesDidChange:&referencesDidChange addedCommits:NULL removedCommits:NULL error:NULL]);
+  XCTAssertTrue(referencesDidChange);
+  XCTAssertNil(findLocalBranch(history, @"remote").upstream);
+  XCTAssertEqualObjects(findLocalBranch(history, @"local").upstream, findLocalBranch(history, @"master"));
+}
+
 @end
 
 @implementation GCEmptyRepositoryTests (GCHistory)
