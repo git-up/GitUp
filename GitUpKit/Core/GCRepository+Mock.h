@@ -25,7 +25,7 @@
  - Each line describes a series of commits to be created in order from left to right
  - Lines are processed in order from top to bottom
  - Empty lines or lines starting with "#" are ignored
- - A commit is formatted as "message(parents){tag}<local_branch>[remote_branch]"
+ - A commit is formatted as "message(parents){tag}<local_branch>[remote_branch]@days"
   - "message" is required and *must* be unique (it *cannot* contain whitespace characters either)
   - "(parents)" is optional
    - If present, it must be a comma separated list of *previously* created commits identified by their messages
@@ -34,7 +34,8 @@
   - "<local_branch>" is optional and if present indicates the name of a local branch to be created that points to this commit
   - "[remote_branch]" is optional and if present indicates the name of a local branch to be created that points to this commit
   - The commit author and committer are always set to "user <user@domain.com>"
-  - The commit date is automatically set to 2001-01-01 00:00:00 GMT for the very first commit created and increased by 1 second for each commit created afterwards
+  - "@days" is optional and if present sets the commit date to this number of days after 2001-01-01 00:00:00 GMT
+  - Otherwise the commit date is automatically set to 2001-01-01 00:00:00 GMT for the very first commit created and to 1 second after the date of the previous commit for each commit created afterwards
  - All whitespace and non-alphanumerical characters are ignored (for instance the "-" and "\" are only present to help visualizing the notation result)
 */
 
