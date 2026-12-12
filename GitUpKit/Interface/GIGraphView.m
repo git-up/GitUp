@@ -20,6 +20,7 @@
 #import <objc/runtime.h>
 
 #import "GIPrivate.h"
+#import "GIBranchTitleLayout.h"
 
 #define __SHIFT_CORNERS__ 0
 
@@ -87,9 +88,11 @@
 @end
 
 static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
+static const void* _associatedTitleLayoutKey = &_associatedTitleLayoutKey;
 
 @implementation GIGraphView {
   NSDateFormatter* _dateFormatter;
+  NSUInteger _titleLayoutGeneration;  // Incremented to invalidate cached branch title layouts
 }
 
 #pragma mark Initialization
@@ -222,6 +225,13 @@ static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
 - (void)setShowsBranchLabels:(BOOL)flag {
   _showsBranchLabels = flag;
 
+  [self setNeedsDisplay:YES];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+
+  ++_titleLayoutGeneration;  // Title colors are resolved for the appearance when laid out
   [self setNeedsDisplay:YES];
 }
 
@@ -1079,7 +1089,8 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
   }
 }
 
-static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranch* branch, NSColor* color, GIGraphOptions options) {
+// Lays out the title of the branch and returns it retained, with a NULL frame if the title is empty
+static GIBranchTitleLayout* _CreateBranchTitleLayout(GIBranch* branch, NSColor* color) {
   // Cache common format for multiline string
   static NSMutableDictionary* multilineTitleAttributes = nil;
   if (multilineTitleAttributes == nil) {
@@ -1152,7 +1163,7 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   [multilineTitle endEditing];
   if (multilineTitle.length == 0) {
     [multilineTitle release];
-    return;  // This should only happen if we have a detached HEAD with no other references pointing to the commit
+    return [[GIBranchTitleLayout alloc] init];  // This should only happen if we have a detached HEAD with no other references pointing to the commit
   }
 
   // Prepare CoreText string from the rich attributed title
@@ -1163,6 +1174,58 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   CTFrameRef frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, multilineTitle.length), path, NULL);
   CFAttributedStringRef ellipsis = CFAttributedStringCreate(kCFAllocatorDefault, CFSTR("\u2026"), (CFDictionaryRef)multilineTitleAttributes);
   CTLineRef ellipsisToken = CTLineCreateWithAttributedString(ellipsis);
+
+  GIBranchTitleLayout* layout = [[GIBranchTitleLayout alloc] initWithFrame:frame ellipsisToken:ellipsisToken size:size textRect:textRect];
+
+  // Clean up
+  [multilineTitle release];
+  CGPathRelease(path);
+  CFRelease(ellipsisToken);
+  CFRelease(ellipsis);
+  CFRelease(frame);
+  CFRelease(framesetter);
+  return layout;
+}
+
+// Returns the layout of the title of the branch, cached until the generation changes
+static GIBranchTitleLayout* _BranchTitleLayout(GIBranch* branch, NSColor* color, NSUInteger generation) {
+  GIBranchTitleLayout* layout = objc_getAssociatedObject(branch, _associatedTitleLayoutKey);
+  if (!layout || (layout.generation != generation)) {
+    layout = _CreateBranchTitleLayout(branch, color);
+    layout.generation = generation;
+    objc_setAssociatedObject(branch, _associatedTitleLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [layout release];
+  }
+  return layout;
+}
+
+// Returns whether a title drawn at (x, y) with the given text rect may intersect the rect, accounting for its rotation and line offsets
+// Uses the full text width since a line may be drawn wider than kMaxBranchTitleWidth when the next title is far enough
+static BOOL _BranchTitleIntersectsRect(CGFloat x, CGFloat y, CGRect textRect, CGRect rect) {
+  CGAffineTransform transform = CGAffineTransformRotate(CGAffineTransformMakeTranslation(x, y), 45.0 / 180.0 * M_PI);
+  CGRect bounds = CGRectMake(0, 0, textRect.origin.x + textRect.size.height + textRect.size.width + 20, textRect.origin.y + textRect.size.height);
+  return CGRectIntersectsRect(CGRectInset(CGRectApplyAffineTransform(bounds, transform), -8, -8), rect);
+}
+
+// Returns the top-left corner of a title drawn at (x, y) with the given size
+static CGPoint _BranchTitleCorner(CGFloat x, CGFloat y, CGSize size) {
+  return CGPointMake(x - kTitleOffsetX, y + (size.height + kTitleOffsetY) * sqrt(2.0));
+}
+
+static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranchTitleLayout* layout, NSColor* color, CGRect dirtyRect) {
+  CTFrameRef frame = layout.frame;
+  CTLineRef ellipsisToken = layout.ellipsisToken;
+  CGSize size = layout.size;
+  CGRect textRect = layout.textRect;
+  if (frame == NULL) {
+    return;
+  }
+  if (!_BranchTitleIntersectsRect(x, y, textRect, dirtyRect)) {
+    if (previousBranchCorner) {
+      *previousBranchCorner = _BranchTitleCorner(x, y, size);  // Still limits the width of the title next to it
+    }
+    return;
+  }
 
   // Rotate context to draw labels with angle
   CGContextSaveGState(context);
@@ -1255,17 +1318,8 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
 #endif
 
     // Remember top-left title coordinates to limit drawing area for the left branch
-    previousBranchCorner->x = x - kTitleOffsetX;
-    previousBranchCorner->y = y + (size.height + kTitleOffsetY) * sqrt(2.0);
+    *previousBranchCorner = _BranchTitleCorner(x, y, size);
   }
-
-  // Clean up
-  [multilineTitle release];
-  CGPathRelease(path);
-  CFRelease(ellipsisToken);
-  CFRelease(ellipsis);
-  CFRelease(frame);
-  CFRelease(framesetter);
 }
 
 static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* node, NSDictionary* tagAttributes, NSDictionary* branchAttributes) {
@@ -1634,7 +1688,6 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-  GIGraphOptions graphOptions = _graph.options;
   NSArray* layers = _graph.layers;
   NSUInteger layerCount = layers.count;
   NSUInteger startIndex = layerCount ? [self _indexOfLayerContainingPosition:(dirtyRect.origin.y + dirtyRect.size.height + kOverdrawMargin)] : NSNotFound;
@@ -1867,7 +1920,8 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
       GINode* node = branch.tipNode;
       CGFloat x = CONVERT_X(node.x);
       CGFloat y = CONVERT_Y(offset - node.layer.y);
-      _DrawBranchTitle(context, x, y, &previousBranchCorner, branch, node.primaryLine.color, graphOptions);
+      GIBranchTitleLayout* titleLayout = _BranchTitleLayout(branch, node.primaryLine.color, _titleLayoutGeneration);
+      _DrawBranchTitle(context, x, y, &previousBranchCorner, titleLayout, node.primaryLine.color, dirtyRect);
     }
   }
 
