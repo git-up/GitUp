@@ -634,6 +634,54 @@ static inline CGFloat _SquareDistanceFromPointToLine(CGFloat x0, CGFloat y0, CGF
   return SQUARE(x1 * (y2 - y0) - y1 * (x2 - x0) + x2 * y0 - y2 * x0) / (SQUARE(y2 - y0) + SQUARE(x2 - x0));
 }
 
+#define kDashLength 4
+#define kDashGap 2
+
+// Returns the index of the node starting the first segment of the line which is not entirely above "maxY", or of its last
+// segment if there is none. Node points are at indices 0, 3, 6, ..., pointCount - 1 with 2 corner points in between, and
+// their Y coordinates decrease along the line, so a binary search avoids scanning lines spanning a large part of the history.
+static size_t _FindFirstVisibleNodeIndex(const CGPoint* pointList, size_t pointCount, CGFloat maxY) {
+  size_t low = 0;
+  size_t high = (pointCount - 1) / 3 - 1;
+  while (low < high) {
+    size_t middle = low + (high - low) / 2;
+    if (pointList[3 * middle + 3].y > maxY) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return 3 * low;
+}
+
+// Adds the part of the straight segment from (x0, y0) to (x1, y1) which lies between "minY" and "maxY" (plus a margin)
+// as a subpath. As aligned nodes are merged, a segment can span a large part of the history, and stroking it dashed
+// takes time proportional to its whole length even if clipped. The start is only moved by whole dash periods so that
+// dashes stay at the same positions across redraws.
+static void _AddClippedLineSegment(CGContextRef context, CGFloat x0, CGFloat y0, CGFloat x1, CGFloat y1, CGFloat minY, CGFloat maxY) {
+  minY -= kSpacingY;
+  maxY += kSpacingY;
+  CGFloat startParameter = 0;
+  CGFloat endParameter = 1;
+  CGFloat dy = y1 - y0;
+  if (fabs(dy) > kEpsilon) {
+    startParameter = MAX(0, MIN((maxY - y0) / dy, (minY - y0) / dy));
+    endParameter = MIN(1, MAX((maxY - y0) / dy, (minY - y0) / dy));
+  } else if ((y0 < minY) || (y0 > maxY)) {
+    return;
+  }
+  if (startParameter >= endParameter) {
+    return;
+  }
+  if (startParameter > 0) {
+    CGFloat period = kDashLength + kDashGap;
+    CGFloat length = sqrt(SQUARE(x1 - x0) + SQUARE(dy));
+    startParameter = floor(startParameter * length / period) * period / length;
+  }
+  CGContextMoveToPoint(context, x0 + (x1 - x0) * startParameter, y0 + dy * startParameter);
+  CGContextAddLineToPoint(context, x0 + (x1 - x0) * endParameter, y0 + dy * endParameter);
+}
+
 static void _StrokeLinePath(GILine* line, CGContextRef context, CGPathRef path, CGFloat width, BOOL dashed) {
   CGContextSaveGState(context);
   if (path) {
@@ -642,7 +690,7 @@ static void _StrokeLinePath(GILine* line, CGContextRef context, CGPathRef path, 
   CGContextSetLineWidth(context, width);
   CGContextSetLineJoin(context, kCGLineJoinRound);
   if (dashed) {
-    const CGFloat dashPattern[] = {4, 2};
+    const CGFloat dashPattern[] = {kDashLength, kDashGap};
     CGContextSetLineDash(context, 0, dashPattern, 2);
   } else {
     CGContextSetLineDash(context, 0, NULL, 0);
@@ -932,7 +980,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
   // Draw line
   CGContextBeginPath(context);
   BOOL visible = NO;
-  size_t i = 0;
+  size_t i = _FindFirstVisibleNodeIndex(pointList, pointCount, maxY);
   while (1) {
     // Skip points until entering visible area
     if (!visible) {
@@ -953,8 +1001,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
 
     // Draw line start
     if (!visible) {
-      CGContextMoveToPoint(context, x0, y0);
-      CGContextAddLineToPoint(context, x1, y1);
+      _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
       x0 = x1;
       y0 = y1;
@@ -964,8 +1011,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
     }
 
     // Draw line segment
-    CGContextMoveToPoint(context, x0, y0);
-    CGContextAddLineToPoint(context, x1, y1);
+    _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
     // Check if exiting visible area
     if (y0 < minY) {
@@ -978,8 +1024,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
       y0 = y1;
       x1 = pointList[i + 2].x;
       y1 = pointList[i + 2].y;
-      CGContextMoveToPoint(context, x0, y0);
-      CGContextAddLineToPoint(context, x1, y1);
+      _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
       visible = YES;
       break;  // We're done
