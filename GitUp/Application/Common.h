@@ -30,6 +30,7 @@
 #define kRepositoryUserInfoKey_SkipSubmoduleCheck @"SkipSubmoduleCheck"  // BOOL
 #define kRepositoryUserInfoKey_MainWindowFrame @"MainWindowFrame"  // NSString
 #define kRepositoryUserInfoKey_IndexDiffs @"IndexDiffs"  // BOOL
+#define kRepositoryUserInfoKey_ExpandedBranchGroups @"ExpandedBranchGroups"  // NSArray of NSString
 
 #define kURL_AppCast @"https://raw.githubusercontent.com/git-up/GitUp/master/appcasts/%@/appcast.xml"
 

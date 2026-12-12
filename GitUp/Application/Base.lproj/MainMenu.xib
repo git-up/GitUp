@@ -183,6 +183,11 @@
                                     <action selector="toggleAncestors:" target="-1" id="4pv-4x-eNG"/>
                                 </connections>
                             </menuItem>
+                            <menuItem title="Filter Branches…" keyEquivalent="b" id="bRf-Lt-0bQ">
+                                <connections>
+                                    <action selector="toggleBranches:" target="-1" id="bRf-Lt-1aC"/>
+                                </connections>
+                            </menuItem>
                             <menuItem title="Browse Tags…" keyEquivalent="t" id="E8v-6r-pcZ">
                                 <connections>
                                     <action selector="toggleTags:" target="-1" id="Tf8-RI-fhK"/>
