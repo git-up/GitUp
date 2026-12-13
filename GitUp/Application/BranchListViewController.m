@@ -199,6 +199,8 @@ static NSString* _FormatAge(NSTimeInterval age) {
   NSTextField* _statusField;
   NSButton* _showAllButton;
   NSArray<BranchListSection*>* _sections;  // Groups with branches matching the search field
+  NSDictionary<NSString*, NSArray<GCBranch*>*>* _upstreamOwners;  // Local branches by full name of their upstream
+  NSDictionary<NSString*, NSString*>* _groupIdentifiers;  // Group identifiers by full name of their branches
   BOOL _updatingExpansion;
 }
 
@@ -338,7 +340,41 @@ static NSString* _FormatAge(NSTimeInterval age) {
 
 - (void)setGroups:(NSArray<BranchListGroup*>*)groups {
   _groups = [groups copy];
+  NSMutableDictionary* owners = [[NSMutableDictionary alloc] init];
+  NSMutableDictionary* identifiers = [[NSMutableDictionary alloc] init];
+  for (BranchListGroup* group in _groups) {
+    for (GCBranch* branch in group.branches) {
+      identifiers[branch.fullName] = group.identifier;
+      if ([branch isKindOfClass:[GCHistoryLocalBranch class]]) {
+        GCBranch* upstream = [(GCHistoryLocalBranch*)branch upstream];
+        if (upstream) {
+          NSMutableArray* array = owners[upstream.fullName];
+          if (array == nil) {
+            array = [[NSMutableArray alloc] init];
+            owners[upstream.fullName] = array;
+          }
+          [array addObject:branch];
+        }
+      }
+    }
+  }
+  _upstreamOwners = owners;
+  _groupIdentifiers = identifiers;
   [self _reload];
+}
+
+- (BOOL)_isSelectedBranch:(GCBranch*)branch {
+  return [_selectedNames containsObject:branch.fullName] || [_selectedNames containsObject:_groupIdentifiers[branch.fullName]];
+}
+
+// Returns the selected local branch whose upstream is the branch if any, as the map shows upstreams along with their local branches
+- (GCBranch*)_selectedOwnerOfUpstream:(GCBranch*)branch {
+  for (GCBranch* owner in _upstreamOwners[branch.fullName]) {
+    if ([self _isSelectedBranch:owner]) {
+      return owner;
+    }
+  }
+  return nil;
 }
 
 - (void)setHiddenBranchCount:(NSUInteger)count {
@@ -437,7 +473,7 @@ static NSString* _NameForItem(id item) {
   for (id item in items) {
     if ([item isKindOfClass:[BranchListSection class]]) {
       [sections addObject:item];
-    } else if (![self _isFollowingGroup:[(BranchListSection*)[_outlineView parentForItem:item] group]]) {  // Branches of followed groups cannot be changed
+    } else if (![self _isFollowingGroup:[(BranchListSection*)[_outlineView parentForItem:item] group]] && ![self _selectedOwnerOfUpstream:item]) {  // Branches of followed groups and upstreams of selected branches cannot be changed
       [names addObject:[(GCBranch*)item fullName]];
     }
   }
@@ -516,7 +552,7 @@ static NSString* _NameForItem(id item) {
   }
   NSUInteger count = 0;
   for (GCBranch* branch in group.branches) {
-    if ([_selectedNames containsObject:branch.fullName]) {
+    if ([_selectedNames containsObject:branch.fullName] || [self _selectedOwnerOfUpstream:branch]) {
       ++count;
     }
   }
@@ -608,13 +644,15 @@ static NSString* _NameForItem(id item) {
     BOOL current = _currentBranchName && [branch.fullName isEqualToString:_currentBranchName];
     view.textField.stringValue = [branch isKindOfClass:[GCRemoteBranch class]] ? [(GCRemoteBranch*)branch branchName] : branch.name;
     view.textField.font = current ? [NSFont boldSystemFontOfSize:fontSize] : [NSFont systemFontOfSize:fontSize];
-    view.textField.textColor = following ? [NSColor secondaryLabelColor] : [NSColor labelColor];
-    view.detailField.textColor = following ? [NSColor tertiaryLabelColor] : [NSColor secondaryLabelColor];
+    GCBranch* owner = following ? nil : [self _selectedOwnerOfUpstream:branch];
+    BOOL locked = following || owner;
+    view.textField.textColor = locked ? [NSColor secondaryLabelColor] : [NSColor labelColor];
+    view.detailField.textColor = locked ? [NSColor tertiaryLabelColor] : [NSColor secondaryLabelColor];
     view.detailField.stringValue = branch.tipCommit ? _FormatAge([NSDate timeIntervalSinceReferenceDate] - branch.tipCommit.timeIntervalSinceReferenceDate) : @"";
     view.followIcon.hidden = YES;
-    view.checkbox.enabled = !following;
-    view.checkbox.state = following || [_selectedNames containsObject:branch.fullName] ? NSControlStateValueOn : NSControlStateValueOff;
-    view.toolTip = branch.name;
+    view.checkbox.enabled = !locked;
+    view.checkbox.state = locked || [_selectedNames containsObject:branch.fullName] ? NSControlStateValueOn : NSControlStateValueOff;
+    view.toolTip = owner ? [NSString stringWithFormat:NSLocalizedString(@"%@ is shown along with its local branch %@", nil), branch.name, owner.name] : branch.name;
   }
   return view;
 }
