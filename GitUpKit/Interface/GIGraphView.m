@@ -20,6 +20,7 @@
 #import <objc/runtime.h>
 
 #import "GIPrivate.h"
+#import "GIBranchTitleLayout.h"
 
 #define __SHIFT_CORNERS__ 0
 
@@ -87,9 +88,11 @@
 @end
 
 static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
+static const void* _associatedTitleLayoutKey = &_associatedTitleLayoutKey;
 
 @implementation GIGraphView {
   NSDateFormatter* _dateFormatter;
+  NSUInteger _titleLayoutGeneration;  // Incremented to invalidate cached branch title layouts
 }
 
 #pragma mark Initialization
@@ -222,6 +225,13 @@ static const void* _associatedObjectDataKey = &_associatedObjectDataKey;
 - (void)setShowsBranchLabels:(BOOL)flag {
   _showsBranchLabels = flag;
 
+  [self setNeedsDisplay:YES];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+
+  ++_titleLayoutGeneration;  // Title colors are resolved for the appearance when laid out
   [self setNeedsDisplay:YES];
 }
 
@@ -634,6 +644,54 @@ static inline CGFloat _SquareDistanceFromPointToLine(CGFloat x0, CGFloat y0, CGF
   return SQUARE(x1 * (y2 - y0) - y1 * (x2 - x0) + x2 * y0 - y2 * x0) / (SQUARE(y2 - y0) + SQUARE(x2 - x0));
 }
 
+#define kDashLength 4
+#define kDashGap 2
+
+// Returns the index of the node starting the first segment of the line which is not entirely above "maxY", or of its last
+// segment if there is none. Node points are at indices 0, 3, 6, ..., pointCount - 1 with 2 corner points in between, and
+// their Y coordinates decrease along the line, so a binary search avoids scanning lines spanning a large part of the history.
+static size_t _FindFirstVisibleNodeIndex(const CGPoint* pointList, size_t pointCount, CGFloat maxY) {
+  size_t low = 0;
+  size_t high = (pointCount - 1) / 3 - 1;
+  while (low < high) {
+    size_t middle = low + (high - low) / 2;
+    if (pointList[3 * middle + 3].y > maxY) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+  return 3 * low;
+}
+
+// Adds the part of the straight segment from (x0, y0) to (x1, y1) which lies between "minY" and "maxY" (plus a margin)
+// as a subpath. As aligned nodes are merged, a segment can span a large part of the history, and stroking it dashed
+// takes time proportional to its whole length even if clipped. The start is only moved by whole dash periods so that
+// dashes stay at the same positions across redraws.
+static void _AddClippedLineSegment(CGContextRef context, CGFloat x0, CGFloat y0, CGFloat x1, CGFloat y1, CGFloat minY, CGFloat maxY) {
+  minY -= kSpacingY;
+  maxY += kSpacingY;
+  CGFloat startParameter = 0;
+  CGFloat endParameter = 1;
+  CGFloat dy = y1 - y0;
+  if (fabs(dy) > kEpsilon) {
+    startParameter = MAX(0, MIN((maxY - y0) / dy, (minY - y0) / dy));
+    endParameter = MIN(1, MAX((maxY - y0) / dy, (minY - y0) / dy));
+  } else if ((y0 < minY) || (y0 > maxY)) {
+    return;
+  }
+  if (startParameter >= endParameter) {
+    return;
+  }
+  if (startParameter > 0) {
+    CGFloat period = kDashLength + kDashGap;
+    CGFloat length = sqrt(SQUARE(x1 - x0) + SQUARE(dy));
+    startParameter = floor(startParameter * length / period) * period / length;
+  }
+  CGContextMoveToPoint(context, x0 + (x1 - x0) * startParameter, y0 + dy * startParameter);
+  CGContextAddLineToPoint(context, x0 + (x1 - x0) * endParameter, y0 + dy * endParameter);
+}
+
 static void _StrokeLinePath(GILine* line, CGContextRef context, CGPathRef path, CGFloat width, BOOL dashed) {
   CGContextSaveGState(context);
   if (path) {
@@ -642,7 +700,7 @@ static void _StrokeLinePath(GILine* line, CGContextRef context, CGPathRef path, 
   CGContextSetLineWidth(context, width);
   CGContextSetLineJoin(context, kCGLineJoinRound);
   if (dashed) {
-    const CGFloat dashPattern[] = {4, 2};
+    const CGFloat dashPattern[] = {kDashLength, kDashGap};
     CGContextSetLineDash(context, 0, dashPattern, 2);
   } else {
     CGContextSetLineDash(context, 0, NULL, 0);
@@ -932,7 +990,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
   // Draw line
   CGContextBeginPath(context);
   BOOL visible = NO;
-  size_t i = 0;
+  size_t i = _FindFirstVisibleNodeIndex(pointList, pointCount, maxY);
   while (1) {
     // Skip points until entering visible area
     if (!visible) {
@@ -953,8 +1011,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
 
     // Draw line start
     if (!visible) {
-      CGContextMoveToPoint(context, x0, y0);
-      CGContextAddLineToPoint(context, x1, y1);
+      _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
       x0 = x1;
       y0 = y1;
@@ -964,8 +1021,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
     }
 
     // Draw line segment
-    CGContextMoveToPoint(context, x0, y0);
-    CGContextAddLineToPoint(context, x1, y1);
+    _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
     // Check if exiting visible area
     if (y0 < minY) {
@@ -978,8 +1034,7 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
       y0 = y1;
       x1 = pointList[i + 2].x;
       y1 = pointList[i + 2].y;
-      CGContextMoveToPoint(context, x0, y0);
-      CGContextAddLineToPoint(context, x1, y1);
+      _AddClippedLineSegment(context, x0, y0, x1, y1, minY, maxY);
 
       visible = YES;
       break;  // We're done
@@ -1034,7 +1089,8 @@ static void _SplitLinePath(CGPathRef sourcePath, CGFloat transitionY, CGMutableP
   }
 }
 
-static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranch* branch, NSColor* color, GIGraphOptions options) {
+// Lays out the title of the branch and returns it retained, with a NULL frame if the title is empty
+static GIBranchTitleLayout* _CreateBranchTitleLayout(GIBranch* branch, NSColor* color) {
   // Cache common format for multiline string
   static NSMutableDictionary* multilineTitleAttributes = nil;
   if (multilineTitleAttributes == nil) {
@@ -1107,7 +1163,7 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   [multilineTitle endEditing];
   if (multilineTitle.length == 0) {
     [multilineTitle release];
-    return;  // This should only happen if we have a detached HEAD with no other references pointing to the commit
+    return [[GIBranchTitleLayout alloc] init];  // This should only happen if we have a detached HEAD with no other references pointing to the commit
   }
 
   // Prepare CoreText string from the rich attributed title
@@ -1118,6 +1174,58 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
   CTFrameRef frame = CTFramesetterCreateFrame(framesetter, CFRangeMake(0, multilineTitle.length), path, NULL);
   CFAttributedStringRef ellipsis = CFAttributedStringCreate(kCFAllocatorDefault, CFSTR("\u2026"), (CFDictionaryRef)multilineTitleAttributes);
   CTLineRef ellipsisToken = CTLineCreateWithAttributedString(ellipsis);
+
+  GIBranchTitleLayout* layout = [[GIBranchTitleLayout alloc] initWithFrame:frame ellipsisToken:ellipsisToken size:size textRect:textRect];
+
+  // Clean up
+  [multilineTitle release];
+  CGPathRelease(path);
+  CFRelease(ellipsisToken);
+  CFRelease(ellipsis);
+  CFRelease(frame);
+  CFRelease(framesetter);
+  return layout;
+}
+
+// Returns the layout of the title of the branch, cached until the generation changes
+static GIBranchTitleLayout* _BranchTitleLayout(GIBranch* branch, NSColor* color, NSUInteger generation) {
+  GIBranchTitleLayout* layout = objc_getAssociatedObject(branch, _associatedTitleLayoutKey);
+  if (!layout || (layout.generation != generation)) {
+    layout = _CreateBranchTitleLayout(branch, color);
+    layout.generation = generation;
+    objc_setAssociatedObject(branch, _associatedTitleLayoutKey, layout, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [layout release];
+  }
+  return layout;
+}
+
+// Returns whether a title drawn at (x, y) with the given text rect may intersect the rect, accounting for its rotation and line offsets
+// Uses the full text width since a line may be drawn wider than kMaxBranchTitleWidth when the next title is far enough
+static BOOL _BranchTitleIntersectsRect(CGFloat x, CGFloat y, CGRect textRect, CGRect rect) {
+  CGAffineTransform transform = CGAffineTransformRotate(CGAffineTransformMakeTranslation(x, y), 45.0 / 180.0 * M_PI);
+  CGRect bounds = CGRectMake(0, 0, textRect.origin.x + textRect.size.height + textRect.size.width + 20, textRect.origin.y + textRect.size.height);
+  return CGRectIntersectsRect(CGRectInset(CGRectApplyAffineTransform(bounds, transform), -8, -8), rect);
+}
+
+// Returns the top-left corner of a title drawn at (x, y) with the given size
+static CGPoint _BranchTitleCorner(CGFloat x, CGFloat y, CGSize size) {
+  return CGPointMake(x - kTitleOffsetX, y + (size.height + kTitleOffsetY) * sqrt(2.0));
+}
+
+static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint* previousBranchCorner, GIBranchTitleLayout* layout, NSColor* color, CGRect dirtyRect) {
+  CTFrameRef frame = layout.frame;
+  CTLineRef ellipsisToken = layout.ellipsisToken;
+  CGSize size = layout.size;
+  CGRect textRect = layout.textRect;
+  if (frame == NULL) {
+    return;
+  }
+  if (!_BranchTitleIntersectsRect(x, y, textRect, dirtyRect)) {
+    if (previousBranchCorner) {
+      *previousBranchCorner = _BranchTitleCorner(x, y, size);  // Still limits the width of the title next to it
+    }
+    return;
+  }
 
   // Rotate context to draw labels with angle
   CGContextSaveGState(context);
@@ -1210,17 +1318,8 @@ static void _DrawBranchTitle(CGContextRef context, CGFloat x, CGFloat y, CGPoint
 #endif
 
     // Remember top-left title coordinates to limit drawing area for the left branch
-    previousBranchCorner->x = x - kTitleOffsetX;
-    previousBranchCorner->y = y + (size.height + kTitleOffsetY) * sqrt(2.0);
+    *previousBranchCorner = _BranchTitleCorner(x, y, size);
   }
-
-  // Clean up
-  [multilineTitle release];
-  CGPathRelease(path);
-  CFRelease(ellipsisToken);
-  CFRelease(ellipsis);
-  CFRelease(frame);
-  CFRelease(framesetter);
 }
 
 static void _DrawNodeLabels(CGContextRef context, CGFloat x, CGFloat y, GINode* node, NSDictionary* tagAttributes, NSDictionary* branchAttributes) {
@@ -1589,7 +1688,6 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
-  GIGraphOptions graphOptions = _graph.options;
   NSArray* layers = _graph.layers;
   NSUInteger layerCount = layers.count;
   NSUInteger startIndex = layerCount ? [self _indexOfLayerContainingPosition:(dirtyRect.origin.y + dirtyRect.size.height + kOverdrawMargin)] : NSNotFound;
@@ -1822,7 +1920,8 @@ static void _DrawSelectedNode(CGContextRef context, CGFloat x, CGFloat y, GINode
       GINode* node = branch.tipNode;
       CGFloat x = CONVERT_X(node.x);
       CGFloat y = CONVERT_Y(offset - node.layer.y);
-      _DrawBranchTitle(context, x, y, &previousBranchCorner, branch, node.primaryLine.color, graphOptions);
+      GIBranchTitleLayout* titleLayout = _BranchTitleLayout(branch, node.primaryLine.color, _titleLayoutGeneration);
+      _DrawBranchTitle(context, x, y, &previousBranchCorner, titleLayout, node.primaryLine.color, dirtyRect);
     }
   }
 

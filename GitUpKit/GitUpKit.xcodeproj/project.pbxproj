@@ -234,6 +234,7 @@
 		E267E2161B84DB6E00BAB377 /* GIDiffView.m in Sources */ = {isa = PBXBuildFile; fileRef = E2891AB51AE1684A00E58C77 /* GIDiffView.m */; };
 		E267E2171B84DB6E00BAB377 /* GIFunctions.m in Sources */ = {isa = PBXBuildFile; fileRef = E2B1BF321A85923800A999DF /* GIFunctions.m */; };
 		E267E2181B84DB6E00BAB377 /* GIGraph.m in Sources */ = {isa = PBXBuildFile; fileRef = E2D4DEA11A4D562300B6AF66 /* GIGraph.m */; };
+		7EC08B0358ED7DD5A85144D6 /* GIBranchTitleLayout.m in Sources */ = {isa = PBXBuildFile; fileRef = 144A987682F415C20AC24517 /* GIBranchTitleLayout.m */; };
 		E267E2191B84DB6E00BAB377 /* GIGraphView.m in Sources */ = {isa = PBXBuildFile; fileRef = E2D4DEA31A4D562300B6AF66 /* GIGraphView.m */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		E267E21A1B84DB6E00BAB377 /* GILayer.m in Sources */ = {isa = PBXBuildFile; fileRef = E2D4DEB11A4D599200B6AF66 /* GILayer.m */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
 		E267E21B1B84DB6E00BAB377 /* GILine.m in Sources */ = {isa = PBXBuildFile; fileRef = E2D4DEAB1A4D587800B6AF66 /* GILine.m */; settings = {COMPILER_FLAGS = "-fno-objc-arc"; }; };
@@ -569,6 +570,8 @@
 		E2D4148A1A02D68700B99634 /* GCHistory+Rewrite.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "GCHistory+Rewrite.m"; sourceTree = "<group>"; };
 		E2D4DEA01A4D562300B6AF66 /* GIGraph.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GIGraph.h; sourceTree = "<group>"; };
 		E2D4DEA11A4D562300B6AF66 /* GIGraph.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GIGraph.m; sourceTree = "<group>"; };
+		43687DBFFB1452CF160C38A1 /* GIBranchTitleLayout.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GIBranchTitleLayout.h; sourceTree = "<group>"; };
+		144A987682F415C20AC24517 /* GIBranchTitleLayout.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = GIBranchTitleLayout.m; sourceTree = "<group>"; };
 		E2D4DEA21A4D562300B6AF66 /* GIGraphView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GIGraphView.h; sourceTree = "<group>"; };
 		E2D4DEA31A4D562300B6AF66 /* GIGraphView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GIGraphView.m; sourceTree = "<group>"; };
 		E2D4DEA61A4D57AA00B6AF66 /* GINode.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GINode.h; sourceTree = "<group>"; };
@@ -934,6 +937,8 @@
 				DBDFBC0B22B610F1003EEC6C /* Interface.xcassets */,
 				E2D4DEAD1A4D592000B6AF66 /* GIBranch.h */,
 				E2D4DEAE1A4D592000B6AF66 /* GIBranch.m */,
+				43687DBFFB1452CF160C38A1 /* GIBranchTitleLayout.h */,
+				144A987682F415C20AC24517 /* GIBranchTitleLayout.m */,
 				6D8E3F0A25D90E1300AAFC17 /* GIImageDiffView.m */,
 				6D8E3F0F25D90E3400AAFC17 /* GIImageDiffView.h */,
 				E23186031B139CB900A93CCF /* GIConstants.h */,
@@ -1360,6 +1365,7 @@
 				E267E2161B84DB6E00BAB377 /* GIDiffView.m in Sources */,
 				E267E2171B84DB6E00BAB377 /* GIFunctions.m in Sources */,
 				E267E2181B84DB6E00BAB377 /* GIGraph.m in Sources */,
+				7EC08B0358ED7DD5A85144D6 /* GIBranchTitleLayout.m in Sources */,
 				E267E2191B84DB6E00BAB377 /* GIGraphView.m in Sources */,
 				E267E21A1B84DB6E00BAB377 /* GILayer.m in Sources */,
 				E267E21B1B84DB6E00BAB377 /* GILine.m in Sources */,
