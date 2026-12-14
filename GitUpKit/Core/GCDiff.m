@@ -201,7 +201,6 @@ static inline GCFileDiffChange _FileDiffChangeFromStatus(git_delta_t status) {
       return nil;
     }
     _options = diff.options;
-    _binary = (_private->flags & GIT_DIFF_FLAG_BINARY) ? YES : NO;
   }
   return self;
 }
@@ -215,6 +214,10 @@ static inline GCFileDiffChange _FileDiffChangeFromStatus(git_delta_t status) {
     }
     git_patch* patch;
     CALL_LIBGIT2_FUNCTION_RETURN(nil, git_patch_from_diff, &patch, diff.private, _index);
+    const git_diff_delta* patchDelta = patch ? git_patch_get_delta(patch) : NULL;
+    const git_diff_delta* diffDelta = git_diff_get_delta(diff.private, _index);
+    uint32_t flags = (patchDelta ? patchDelta->flags : 0) | (diffDelta ? diffDelta->flags : 0);
+    _binary = (flags & GIT_DIFF_FLAG_BINARY) ? YES : NO;
     _patch = [[GCDiffPatch alloc] initWithPatch:patch];
   }
   if (isBinary) {
