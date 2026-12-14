@@ -199,17 +199,20 @@
 - (NSSet*)_hiddenBranchNamesInHistory:(GCHistory*)history {
   NSMutableSet* names = [[NSMutableSet alloc] init];
   GCBranch* headBranch = history.HEADBranch;
+
+  // The upstreams of the branches of interest are shown with them, whether they are remote or local branches
   NSMutableSet* upstreamNames = [[NSMutableSet alloc] init];
   for (GCHistoryLocalBranch* branch in history.localBranches) {
-    if (![self _isBranchOfInterest:branch]) {
-      if (![branch isEqualToBranch:headBranch]) {
-        [names addObject:branch.fullName];
-      }
-    } else if (branch.upstream) {
+    if (branch.upstream && [self _isBranchOfInterest:branch]) {
       [upstreamNames addObject:branch.upstream.fullName];
     }
   }
-  // Upstream names are drawn separately beneath their local branches, and the upstreams of the branches of interest are shown with them
+  for (GCHistoryLocalBranch* branch in history.localBranches) {
+    if (![self _isBranchOfInterest:branch] && ![branch isEqualToBranch:headBranch] && ![upstreamNames containsObject:branch.fullName]) {
+      [names addObject:branch.fullName];
+    }
+  }
+  // Upstream names are drawn separately beneath their local branches
   for (GCHistoryRemoteBranch* branch in history.remoteBranches) {
     if (_hidesRemoteBranchTips || (![self _isBranchOfInterest:branch] && ![upstreamNames containsObject:branch.fullName])) {
       [names addObject:branch.fullName];
