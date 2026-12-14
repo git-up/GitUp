@@ -17,6 +17,8 @@
 #error This file requires ARC
 #endif
 
+#import <sys/stat.h>
+
 #import <GitUpKit/GIViewController+Utilities.h>
 #import <GitUpKit/GIWindowController.h>
 
@@ -498,27 +500,50 @@
     if (oldExtension.length) {
       oldPath = [oldPath stringByAppendingPathExtension:oldExtension];
     }
-    if (![self.repository exportBlobWithSHA1:delta.oldFile.SHA1 toPath:oldPath error:&error]) {
+    if ([self.repository exportBlobWithSHA1:delta.oldFile.SHA1
+                                     toPath:oldPath
+               resolvingLFSWithExpectedSize:NULL
+                       allowPointerFallback:YES
+                                      error:&error] == kGCLFSResolutionStatus_Failed) {
       [self presentError:error];
       return;
     }
     NSString* oldTitle = delta.oldFile.path;
 
     NSString* newPath;
-    if ((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) {
-      newPath = [self.repository absolutePathForFile:delta.newFile.path];
+    BOOL newPathIsReadOnlyTemporary = NO;
+    if ((delta.diffType == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diffType == kGCDiffType_WorkingDirectoryWithIndex)) {
+      NSString* resolvedPath = nil;
+      GCLFSResolutionStatus status = [self.repository resolveWorkingDirectoryFile:delta.newFile.path
+                                                                  exportDirectory:GILaunchServicesLocator.diffTemporaryDirectoryPath
+                                                                     resolvedPath:&resolvedPath
+                                                                  expectedLFSSize:NULL
+                                                                            error:NULL];
+      if (status == kGCLFSResolutionStatus_Resolved) {
+        chmod(resolvedPath.fileSystemRepresentation, S_IRUSR);
+        newPath = resolvedPath;
+        newPathIsReadOnlyTemporary = YES;
+      } else if (status == kGCLFSResolutionStatus_NotLFS) {
+        newPath = resolvedPath;
+      } else {
+        newPath = [self.repository absolutePathForFile:delta.newFile.path];
+      }
     } else {
       newPath = [GILaunchServicesLocator.diffTemporaryDirectoryPath stringByAppendingPathComponent:delta.newFile.SHA1];
       NSString* newExtension = delta.newFile.path.pathExtension;
       if (newExtension.length) {
         newPath = [newPath stringByAppendingPathExtension:newExtension];
       }
-      if (![self.repository exportBlobWithSHA1:delta.newFile.SHA1 toPath:newPath error:&error]) {
+      if ([self.repository exportBlobWithSHA1:delta.newFile.SHA1
+                                       toPath:newPath
+                 resolvingLFSWithExpectedSize:NULL
+                         allowPointerFallback:YES
+                                        error:&error] == kGCLFSResolutionStatus_Failed) {
         [self presentError:error];
         return;
       }
     }
-    NSString* newTitle = delta.newFile.path;
+    NSString* newTitle = newPathIsReadOnlyTemporary ? [NSString stringWithFormat:@"%@ (%@)", delta.newFile.path, NSLocalizedString(@"Read-Only", nil)] : delta.newFile.path;
 
     NSString* identifier = [[NSUserDefaults standardUserDefaults] stringForKey:GIPreferences_DiffTool];
     if ([identifier isEqualToString:GIPreferences_DiffMergeTool_FileMerge]) {
@@ -529,13 +554,25 @@
       }
       [self _runKaleidoscopeWithArguments:@[ @"--partial-changeset", @"--UUID", uuid, @"--no-wait", @"--label", [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleName"], @"--relative-path", delta.canonicalPath, oldPath, newPath ]];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_BeyondCompare]) {
-      [self _runBeyondCompareWithArguments:@[ [NSString stringWithFormat:@"-title1=%@", oldTitle], [NSString stringWithFormat:@"-title2=%@", newTitle], oldPath, newPath ]];
+      NSMutableArray* arguments = [NSMutableArray arrayWithObjects:[NSString stringWithFormat:@"-title1=%@", oldTitle], [NSString stringWithFormat:@"-title2=%@", newTitle], nil];
+      if (newPathIsReadOnlyTemporary) {
+        [arguments addObject:@"-ro2"];
+      }
+      [arguments addObject:oldPath];
+      [arguments addObject:newPath];
+      [self _runBeyondCompareWithArguments:arguments];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_P4Merge]) {
       [self _runP4MergeWithArguments:@[ @"-nl", oldTitle, @"-nr", newTitle, oldPath, newPath ]];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_GitTool]) {
       [self _runDiffGitToolForFile:delta.canonicalPath withOldPath:oldPath newPath:newPath];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_DiffMerge]) {
-      [self _runDiffMergeToolWithArguments:@[ [NSString stringWithFormat:@"-t1=%@", oldTitle], [NSString stringWithFormat:@"-t2=%@", newTitle], oldPath, newPath ]];
+      NSMutableArray* arguments = [NSMutableArray arrayWithObjects:[NSString stringWithFormat:@"-t1=%@", oldTitle], [NSString stringWithFormat:@"-t2=%@", newTitle], nil];
+      if (newPathIsReadOnlyTemporary) {
+        [arguments addObject:@"-ro2"];
+      }
+      [arguments addObject:oldPath];
+      [arguments addObject:newPath];
+      [self _runDiffMergeToolWithArguments:arguments];
     } else {
       XLOG_DEBUG_UNREACHABLE();
     }
@@ -843,7 +880,12 @@
         }
         NSString* oldSHA1 = delta.oldFile.SHA1;
         XLOG_DEBUG_CHECK(oldSHA1 || (delta.change == kGCFileDiffChange_Added));
-        if ((oldSHA1 && ![self.repository exportBlobWithSHA1:oldSHA1 toPath:oldPath2 error:&error]) || (!oldSHA1 && ![[NSData data] writeToFile:oldPath2 options:0 error:&error])) {
+        if ((oldSHA1 && ([self.repository exportBlobWithSHA1:oldSHA1
+                                                      toPath:oldPath2
+                                resolvingLFSWithExpectedSize:NULL
+                                        allowPointerFallback:YES
+                                                       error:&error] == kGCLFSResolutionStatus_Failed)) ||
+            (!oldSHA1 && ![[NSData data] writeToFile:oldPath2 options:0 error:&error])) {
           [self presentError:error];
           return;
         }
@@ -855,7 +897,12 @@
         }
         NSString* newSHA1 = delta.newFile.SHA1;
         XLOG_DEBUG_CHECK(newSHA1 || (delta.change == kGCFileDiffChange_Deleted));
-        if ((newSHA1 && ![self.repository exportBlobWithSHA1:newSHA1 toPath:newPath2 error:&error]) || (!newSHA1 && ![[NSData data] writeToFile:newPath2 options:0 error:&error])) {
+        if ((newSHA1 && ([self.repository exportBlobWithSHA1:newSHA1
+                                                      toPath:newPath2
+                                resolvingLFSWithExpectedSize:NULL
+                                        allowPointerFallback:YES
+                                                       error:&error] == kGCLFSResolutionStatus_Failed)) ||
+            (!newSHA1 && ![[NSData data] writeToFile:newPath2 options:0 error:&error])) {
           [self presentError:error];
           return;
         }

@@ -89,7 +89,7 @@
 @property(nonatomic, weak) GIDiffContentsViewController* controller;
 @end
 
-@interface GIDiffContentsViewController () <NSTableViewDataSource, GIDiffViewDelegate>
+@interface GIDiffContentsViewController () <NSTableViewDataSource, GIDiffViewDelegate, GIImageDiffViewDelegate>
 @property(nonatomic, weak) IBOutlet GIDiffContentScrollView* scrollView;
 @property(nonatomic, weak) IBOutlet GIContentsTableView* tableView;
 @property(nonatomic, weak) IBOutlet NSTextField* emptyTextField;
@@ -336,6 +336,7 @@ static NSImage* _untrackedImage = nil;
       if (cache) {
         GIDiffContentData* oldData = CFDictionaryGetValue(cache, (__bridge const void*)delta.canonicalPath);
         if (!conflict && !oldData.conflict && [oldData.delta isEqualToDelta:delta]) {  // Ignore cache for conflicts
+          oldData.delta = delta;
           data = oldData;
         }
         if (!oldData) {
@@ -360,6 +361,7 @@ static NSImage* _untrackedImage = nil;
             CFRelease(fileUTI);
             if (isImage) {
               GIImageDiffView* imageDiffView = [[GIImageDiffView alloc] initWithRepository:self.repository];
+              imageDiffView.delegate = self;
               imageDiffView.delta = delta;
               data.imageDiffView = imageDiffView;
             } else if (patch.empty) {
@@ -722,6 +724,22 @@ static inline NSString* _StringFromFileMode(GCFileMode mode) {
   }
   if ([_delegate respondsToSelector:@selector(diffContentsViewControllerDidChangeSelection:)]) {
     [_delegate diffContentsViewControllerDidChangeSelection:self];
+  }
+}
+
+#pragma mark - GIImageDiffViewDelegate
+
+- (void)imageDiffViewDidUpdateLayout:(GIImageDiffView*)view {
+  NSUInteger row = _headerView ? 1 : 0;
+  for (GIDiffContentData* data in _data) {
+    if (data.imageDiffView == view) {
+      [NSAnimationContext beginGrouping];
+      [[NSAnimationContext currentContext] setDuration:0.0];
+      [_tableView noteHeightOfRowsWithIndexesChanged:[NSIndexSet indexSetWithIndex:(row + 1)]];
+      [NSAnimationContext endGrouping];
+      break;
+    }
+    row += 2;
   }
 }
 

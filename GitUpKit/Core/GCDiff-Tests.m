@@ -234,4 +234,102 @@
   XCTAssertEqualObjects(delta.canonicalPath, @"hello_world.txt");
 }
 
+- (void)testDiffDeltaRetainsDiffTypeAfterDiffDeallocation {
+  GCCommit* secondCommit = [self makeCommitWithUpdatedFileAtPath:@"hello_world.txt" string:@"Updated\n" message:@"Second commit"];
+  XCTAssertNotNil(secondCommit);
+
+  GCDiffDelta* delta = nil;
+  @autoreleasepool {
+    GCDiff* diff = [self.repository diffCommit:secondCommit withCommit:self.initialCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+    XCTAssertNotNil(diff);
+    XCTAssertEqual(diff.deltas.count, 1);
+    delta = diff.deltas[0];
+    XCTAssertEqual(delta.diff, diff);
+    XCTAssertEqual(delta.diffType, kGCDiffType_CommitWithCommit);
+  }
+  XCTAssertNil(delta.diff);
+  XCTAssertEqual(delta.diffType, kGCDiffType_CommitWithCommit);
+
+  GCDiff* liveDiff = [self.repository diffCommit:secondCommit withCommit:self.initialCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertNotNil(liveDiff);
+  XCTAssertEqual(liveDiff.deltas.count, 1);
+  XCTAssertFalse([delta isEqualToDelta:liveDiff.deltas[0]]);
+  XCTAssertNil([self.repository makePatchForDiffDelta:delta isBinary:NULL error:NULL]);
+}
+
+- (void)testBinaryDiffPatchReportsBinaryFlag {
+  NSString* binaryPath = [self.repository.workingDirectoryPath stringByAppendingPathComponent:@"archive.zip"];
+  const unsigned char v1Bytes[] = {'P', 'K', 0x03, 0x04, 0x00, 0x01, 0x02, 0x03};
+  const unsigned char v2Bytes[] = {'P', 'K', 0x03, 0x04, 0x00, 0x09, 0x08, 0x07};
+  const unsigned char v3Bytes[] = {'P', 'K', 0x03, 0x04, 0x00, 0x0A, 0x0B, 0x0C};
+
+  XCTAssertTrue([[NSData dataWithBytes:v1Bytes length:sizeof(v1Bytes)] writeToFile:binaryPath atomically:YES]);
+  XCTAssertTrue([self.repository addFileToIndex:@"archive.zip" error:NULL]);
+  GCCommit* addCommit = [self.repository createCommitFromHEADWithMessage:@"Add binary file" error:NULL];
+  XCTAssertNotNil(addCommit);
+
+  XCTAssertTrue([[NSData dataWithBytes:v2Bytes length:sizeof(v2Bytes)] writeToFile:binaryPath atomically:YES]);
+  XCTAssertTrue([self.repository addFileToIndex:@"archive.zip" error:NULL]);
+  GCCommit* modifyCommit = [self.repository createCommitFromHEADWithMessage:@"Modify binary file" error:NULL];
+  XCTAssertNotNil(modifyCommit);
+
+  // Added binary file
+  GCDiff* addDiff = [self.repository diffCommit:addCommit withCommit:self.initialCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertNotNil(addDiff);
+  XCTAssertEqual(addDiff.deltas.count, 1);
+  BOOL isBinary = NO;
+  GCDiffPatch* addPatch = [self.repository makePatchForDiffDelta:addDiff.deltas[0] isBinary:&isBinary error:NULL];
+  XCTAssertNotNil(addPatch);
+  XCTAssertTrue(addPatch.empty);
+  XCTAssertTrue(isBinary);
+
+  // Modified binary file (both before and after parent diff deallocation)
+  GCDiffDelta* modifiedDelta = nil;
+  GCDiffPatch* firstPatch = nil;
+  @autoreleasepool {
+    GCDiff* modifyDiff = [self.repository diffCommit:modifyCommit withCommit:addCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+    XCTAssertNotNil(modifyDiff);
+    XCTAssertEqual(modifyDiff.deltas.count, 1);
+    modifiedDelta = modifyDiff.deltas[0];
+
+    isBinary = NO;
+    firstPatch = [self.repository makePatchForDiffDelta:modifiedDelta isBinary:&isBinary error:NULL];
+    XCTAssertNotNil(firstPatch);
+    XCTAssertTrue(firstPatch.empty);
+    XCTAssertTrue(isBinary);
+
+    isBinary = NO;
+    GCDiffPatch* cachedPatch = [self.repository makePatchForDiffDelta:modifiedDelta isBinary:&isBinary error:NULL];
+    XCTAssertEqual(cachedPatch, firstPatch);
+    XCTAssertTrue(isBinary);
+  }
+  XCTAssertNil(modifiedDelta.diff);
+  isBinary = NO;
+  GCDiffPatch* detachedPatch = [self.repository makePatchForDiffDelta:modifiedDelta isBinary:&isBinary error:NULL];
+  XCTAssertEqual(detachedPatch, firstPatch);
+  XCTAssertTrue(isBinary);
+
+  // Uncommitted binary modification in working directory
+  XCTAssertTrue([[NSData dataWithBytes:v3Bytes length:sizeof(v3Bytes)] writeToFile:binaryPath atomically:YES]);
+  GCDiff* workdirDiff = [self.repository diffWorkingDirectoryWithHEAD:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertNotNil(workdirDiff);
+  XCTAssertEqual(workdirDiff.deltas.count, 1);
+  isBinary = NO;
+  GCDiffPatch* workdirPatch = [self.repository makePatchForDiffDelta:workdirDiff.deltas[0] isBinary:&isBinary error:NULL];
+  XCTAssertNotNil(workdirPatch);
+  XCTAssertTrue(workdirPatch.empty);
+  XCTAssertTrue(isBinary);
+
+  // Text modification still reports non-binary
+  [self updateFileAtPath:@"hello_world.txt" withString:@"Plain text update\n"];
+  GCDiff* textDiff = [self.repository diffWorkingDirectoryWithHEAD:@"hello_world.txt" options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertNotNil(textDiff);
+  XCTAssertEqual(textDiff.deltas.count, 1);
+  isBinary = YES;
+  GCDiffPatch* textPatch = [self.repository makePatchForDiffDelta:textDiff.deltas[0] isBinary:&isBinary error:NULL];
+  XCTAssertNotNil(textPatch);
+  XCTAssertFalse(textPatch.empty);
+  XCTAssertFalse(isBinary);
+}
+
 @end

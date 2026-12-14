@@ -159,15 +159,17 @@ static inline GCFileDiffChange _FileDiffChangeFromStatus(git_delta_t status) {
 @end
 
 @implementation GCDiffDelta {
-  __unsafe_unretained GCDiff* _diff;
+  __weak GCDiff* _diff;
   size_t _index;
   GCDiffPatch* _patch;
   GCDiffOptions _options;
+  BOOL _binary;
 }
 
 - (instancetype)initWithDiff:(GCDiff*)diff delta:(const git_diff_delta*)delta index:(size_t)index {
   if ((self = [super init])) {
     _diff = diff;
+    _diffType = diff.type;
     _private = delta;
     _index = index;
     _change = _FileDiffChangeFromStatus(delta->status);
@@ -205,17 +207,29 @@ static inline GCFileDiffChange _FileDiffChangeFromStatus(git_delta_t status) {
 
 - (GCDiffPatch*)makePatch:(BOOL*)isBinary error:(NSError**)error {
   if (_patch == nil) {
+    GCDiff* diff = _diff;
+    if (diff == nil) {
+      GC_SET_GENERIC_ERROR(@"Parent diff has been deallocated");
+      return nil;
+    }
     git_patch* patch;
-    CALL_LIBGIT2_FUNCTION_RETURN(nil, git_patch_from_diff, &patch, _diff.private, _index);
+    CALL_LIBGIT2_FUNCTION_RETURN(nil, git_patch_from_diff, &patch, diff.private, _index);
+    const git_diff_delta* patchDelta = patch ? git_patch_get_delta(patch) : NULL;
+    const git_diff_delta* diffDelta = git_diff_get_delta(diff.private, _index);
+    uint32_t flags = (patchDelta ? patchDelta->flags : 0) | (diffDelta ? diffDelta->flags : 0);
+    _binary = (flags & GIT_DIFF_FLAG_BINARY) ? YES : NO;
     _patch = [[GCDiffPatch alloc] initWithPatch:patch];
   }
   if (isBinary) {
-    *isBinary = _private->flags & GIT_DIFF_FLAG_BINARY ? YES : NO;
+    *isBinary = _binary;
   }
   return _patch;
 }
 
 - (NSString*)description {
+  if (_diff == nil) {
+    return [NSString stringWithFormat:@"%@ \"%@\" (detached)", self.class, _canonicalPath];
+  }
   static char modes[] = {' ', 'T', 'B', 'X', 'L', 'C'};  // WARNING: Must match GCFileModeFromMode
   static char status[] = {  // WARNING: Must match GCFileDiffChange
       ' ', 'I', '?', 'X',
@@ -293,7 +307,18 @@ static inline BOOL _EqualDeltas(const git_diff_delta* delta1, const git_diff_del
 }
 
 - (BOOL)isEqualToDelta:(GCDiffDelta*)delta {
-  return (self == delta) || ((_options == delta->_options) && _EqualDeltas(_private, delta->_private));
+  if (self == delta) {
+    return YES;
+  }
+  if (delta == nil) {
+    return NO;
+  }
+  GCDiff* diff1 = _diff;
+  GCDiff* diff2 = delta->_diff;
+  if (!diff1 || !diff2) {
+    return NO;
+  }
+  return (_options == delta->_options) && _EqualDeltas(_private, delta->_private);
 }
 
 - (BOOL)isEqual:(id)object {

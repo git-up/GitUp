@@ -34,6 +34,7 @@
 @implementation GIDiffViewController {
   GIDiffContentsViewController* _diffContentsViewController;
   GIDiffFilesViewController* _diffFilesViewController;
+  GCDiff* _diff;
   NSDateFormatter* _dateFormatter;
   BOOL _disableFeedbackLoop;
 }
@@ -78,12 +79,14 @@
       }
       [_diffContentsViewController setDeltas:diff.deltas usingConflicts:nil];
       [_diffFilesViewController setDeltas:diff.deltas usingConflicts:nil];
+      _diff = diff;
 
       _fromTextField.stringValue = [NSString stringWithFormat:@"\"%@\" <%@> (%@)", _commit.summary, _commit.shortSHA1, [_dateFormatter stringFromDate:_commit.date]];
       _toTextField.stringValue = [NSString stringWithFormat:@"\"%@\" <%@> (%@)", _parentCommit.summary, _parentCommit.shortSHA1, [_dateFormatter stringFromDate:_parentCommit.date]];
     } else {
       [_diffContentsViewController setDeltas:nil usingConflicts:nil];
       [_diffFilesViewController setDeltas:nil usingConflicts:nil];
+      _diff = nil;
 
       _fromTextField.stringValue = NSLocalizedString(@"n/a", nil);
       _toTextField.stringValue = NSLocalizedString(@"n/a", nil);
