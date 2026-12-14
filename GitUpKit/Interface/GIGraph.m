@@ -19,8 +19,6 @@
 #define __COLORIZE_BRANCHES__ 0
 #endif
 
-#define kStaleBranchInterval (60 * 24 * 3600)  // 60 days
-
 #define COMMIT_SKIPPED(c) skipped[c.autoIncrementID]
 #define MAP_COMMIT_TO_NODE(c) _mapping[c.autoIncrementID]
 
@@ -34,9 +32,14 @@
 }
 
 - (instancetype)initWithHistory:(GCHistory*)history options:(GIGraphOptions)options {
+  return [self initWithHistory:history options:options tipCommits:nil];
+}
+
+- (instancetype)initWithHistory:(GCHistory*)history options:(GIGraphOptions)options tipCommits:(NSArray<GCHistoryCommit*>*)tipCommits {
   if ((self = [super init])) {
     _history = history;
     _options = options;
+    _tipCommits = [tipCommits copy];
 
     _branches = [NSMutableArray array];
     _layers = [NSMutableArray array];
@@ -71,105 +74,136 @@
   return self.layers.count == 0;
 }
 
+// Finds the tips among HEAD and the tip commits and skips all the commits that are not reachable from them
+- (BOOL*)_restrictToTipCommits:(GCOrderedSet*)tips {
+  BOOL* skipped = malloc(_history.nextAutoIncrementID * sizeof(BOOL));
+  memset(skipped, YES, _history.nextAutoIncrementID * sizeof(BOOL));
+  GCHistoryCommit* headCommit = _history.HEADCommit;
+  NSArray* candidates = headCommit ? [@[ headCommit ] arrayByAddingObjectsFromArray:_tipCommits] : _tipCommits;
+
+  // Walk ancestors
+  GC_POINTER_LIST_ALLOCATE(stack, 32);
+  for (GCHistoryCommit* commit in candidates) {
+    if (COMMIT_SKIPPED(commit)) {
+      COMMIT_SKIPPED(commit) = NO;
+      GC_POINTER_LIST_APPEND(stack, (__bridge void*)(commit));
+    }
+  }
+  while (GC_POINTER_LIST_COUNT(stack)) {
+    GCHistoryCommit* commit = (__bridge GCHistoryCommit*)GC_POINTER_LIST_POP(stack);
+    for (GCHistoryCommit* parent in commit.parents) {
+      if (COMMIT_SKIPPED(parent)) {
+        COMMIT_SKIPPED(parent) = NO;
+        GC_POINTER_LIST_APPEND(stack, (__bridge void*)(parent));
+      }
+    }
+  }
+  GC_POINTER_LIST_FREE(stack);
+
+  // A commit is a tip if all its children are skipped or if showing virtual tips (except for a detached HEAD)
+  for (GCHistoryCommit* commit in candidates) {
+    BOOL tip = (_options & kGIGraphOption_ShowVirtualTips) && ((commit != headCommit) || !_history.HEADDetached || [_tipCommits containsObject:commit]);
+    if (!tip) {
+      tip = YES;
+      for (GCHistoryCommit* child in commit.children) {
+        if (!COMMIT_SKIPPED(child)) {
+          tip = NO;
+          break;
+        }
+      }
+    }
+    if (tip) {
+      [tips addObject:commit];
+    }
+  }
+  return skipped;
+}
+
 - (void)_generateGraph {
-  NSTimeInterval staleTime = [NSDate timeIntervalSinceReferenceDate] - kStaleBranchInterval;
+  NSTimeInterval staleTime = [NSDate timeIntervalSinceReferenceDate] - kGIGraphStaleBranchInterval;
   GCOrderedSet* tips = [[GCOrderedSet alloc] init];
   NSMutableSet* upstreamTips = [[NSMutableSet alloc] init];
   GC_POINTER_LIST_ALLOCATE(skipList, 32);
   GC_POINTER_LIST_ALLOCATE(newSkipList, 32);
   BOOL* skipped = NULL;
-  if (_options & (kGIGraphOption_SkipStaleBranchTips | kGIGraphOption_SkipStandaloneTagTips | kGIGraphOption_SkipStandaloneRemoteBranchTips)) {
+  if (!_tipCommits && (_options & (kGIGraphOption_SkipStaleBranchTips | kGIGraphOption_SkipStandaloneTagTips | kGIGraphOption_SkipStandaloneRemoteBranchTips))) {
     skipped = calloc(_history.nextAutoIncrementID, sizeof(BOOL));
   }
   GCHistoryCommit* headCommit = _history.HEADCommit;
 
-  // Add HEAD first to tips
-  if (headCommit && (((_options & kGIGraphOption_ShowVirtualTips) && !_history.HEADDetached) ||
-                     (headCommit.leaf && !headCommit.localBranches && !headCommit.remoteBranches && !headCommit.tags))) {
-    [tips addObject:headCommit];
-  }
-
-  // Add local branches to tips (with their upstreams first if applicable)
-  for (GCHistoryLocalBranch* branch in _history.localBranches) {
-    if (_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) {
-      GCHistoryCommit* upstreamTip = [(GCHistoryLocalBranch*)branch.upstream tipCommit];
-      if (upstreamTip && ((_options & kGIGraphOption_ShowVirtualTips) || upstreamTip.leaf)) {
-        [upstreamTips addObject:upstreamTip];
-        [tips addObject:upstreamTip];
-      }
+  if (_tipCommits) {
+    skipped = [self _restrictToTipCommits:tips];
+  } else {
+    // Add HEAD first to tips
+    if (headCommit && (((_options & kGIGraphOption_ShowVirtualTips) && !_history.HEADDetached) ||
+                       (headCommit.leaf && !headCommit.localBranches && !headCommit.remoteBranches && !headCommit.tags))) {
+      [tips addObject:headCommit];
     }
 
-    if (((_options & kGIGraphOption_ShowVirtualTips) || branch.tipCommit.leaf)) {
-      [tips addObject:branch.tipCommit];
-    }
-  }
-
-  // Add remote branches to tips
-  for (GCHistoryRemoteBranch* branch in _history.remoteBranches) {
-    if (((_options & kGIGraphOption_ShowVirtualTips) || branch.tipCommit.leaf)) {
-      [tips addObject:branch.tipCommit];
-    }
-  }
-
-  // Add leaf tags
-  for (GCHistoryTag* tag in _history.tags) {
-    if (tag.commit.leaf) {
-      [tips addObject:tag.commit];
-    }
-  }
-
-  // Verify all leaves are included in tips
-  XLOG_DEBUG_CHECK([[NSSet setWithArray:_history.leafCommits] isSubsetOfSet:[NSSet setWithArray:tips.objects]]);
-
-  // Remove stale branch tips if needed
-  if (_options & kGIGraphOption_SkipStaleBranchTips) {
+    // Add local branches to tips (with their upstreams first if applicable)
     for (GCHistoryLocalBranch* branch in _history.localBranches) {
-      GCHistoryCommit* commit = branch.tipCommit;
-      if ((commit.timeIntervalSinceReferenceDate < staleTime) && ![headCommit isEqualToCommit:commit]) {
-        [tips removeObject:commit];
-        if (commit.leaf && !COMMIT_SKIPPED(commit)) {
-          GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
-          COMMIT_SKIPPED(commit) = YES;
+      if (_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) {
+        GCHistoryCommit* upstreamTip = [(GCHistoryLocalBranch*)branch.upstream tipCommit];
+        if (upstreamTip && ((_options & kGIGraphOption_ShowVirtualTips) || upstreamTip.leaf)) {
+          [upstreamTips addObject:upstreamTip];
+          [tips addObject:upstreamTip];
         }
       }
-    }
-    for (GCHistoryLocalBranch* branch in _history.remoteBranches) {
-      GCHistoryCommit* commit = branch.tipCommit;
-      if ((commit.timeIntervalSinceReferenceDate < staleTime) && ![headCommit isEqualToCommit:commit]) {
-        [tips removeObject:commit];
-        if (commit.leaf && !COMMIT_SKIPPED(commit)) {
-          GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
-          COMMIT_SKIPPED(commit) = YES;
-        }
-      }
-    }
-  }
 
-  // Remove standalone tag tips if needed
-  if (_options & kGIGraphOption_SkipStandaloneTagTips) {
+      if (((_options & kGIGraphOption_ShowVirtualTips) || branch.tipCommit.leaf)) {
+        [tips addObject:branch.tipCommit];
+      }
+    }
+
+    // Add remote branches to tips
+    for (GCHistoryRemoteBranch* branch in _history.remoteBranches) {
+      if (((_options & kGIGraphOption_ShowVirtualTips) || branch.tipCommit.leaf)) {
+        [tips addObject:branch.tipCommit];
+      }
+    }
+
+    // Add leaf tags
     for (GCHistoryTag* tag in _history.tags) {
-      GCHistoryCommit* commit = tag.commit;
-      if (commit.leaf && !commit.localBranches && ![headCommit isEqualToCommit:commit]) {
-        if (!commit.remoteBranches || (_options & kGIGraphOption_SkipStandaloneRemoteBranchTips)) {
+      if (tag.commit.leaf) {
+        [tips addObject:tag.commit];
+      }
+    }
+
+    // Verify all leaves are included in tips
+    XLOG_DEBUG_CHECK([[NSSet setWithArray:_history.leafCommits] isSubsetOfSet:[NSSet setWithArray:tips.objects]]);
+
+    // Remove stale branch tips if needed
+    if (_options & kGIGraphOption_SkipStaleBranchTips) {
+      for (GCHistoryLocalBranch* branch in _history.localBranches) {
+        GCHistoryCommit* commit = branch.tipCommit;
+        if ((commit.timeIntervalSinceReferenceDate < staleTime) && ![headCommit isEqualToCommit:commit]) {
           [tips removeObject:commit];
-          if (!COMMIT_SKIPPED(commit)) {
+          if (commit.leaf && !COMMIT_SKIPPED(commit)) {
+            GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
+            COMMIT_SKIPPED(commit) = YES;
+          }
+        }
+      }
+      for (GCHistoryLocalBranch* branch in _history.remoteBranches) {
+        GCHistoryCommit* commit = branch.tipCommit;
+        if ((commit.timeIntervalSinceReferenceDate < staleTime) && ![headCommit isEqualToCommit:commit]) {
+          [tips removeObject:commit];
+          if (commit.leaf && !COMMIT_SKIPPED(commit)) {
             GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
             COMMIT_SKIPPED(commit) = YES;
           }
         }
       }
     }
-  }
 
-  // Remove remote standalone remote branch tips if needed (unless upstream)
-  if (_options & kGIGraphOption_SkipStandaloneRemoteBranchTips) {
-    for (GCHistoryRemoteBranch* branch in _history.remoteBranches) {
-      GCHistoryCommit* commit = branch.tipCommit;
-      if (!commit.localBranches && ![headCommit isEqualToCommit:commit]) {
-        if (!commit.tags || (_options & kGIGraphOption_SkipStandaloneTagTips)) {
-          if (!(_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) || ![upstreamTips containsObject:commit]) {
+    // Remove standalone tag tips if needed
+    if (_options & kGIGraphOption_SkipStandaloneTagTips) {
+      for (GCHistoryTag* tag in _history.tags) {
+        GCHistoryCommit* commit = tag.commit;
+        if (commit.leaf && !commit.localBranches && ![headCommit isEqualToCommit:commit]) {
+          if (!commit.remoteBranches || (_options & kGIGraphOption_SkipStandaloneRemoteBranchTips)) {
             [tips removeObject:commit];
-            if (commit.leaf && !COMMIT_SKIPPED(commit)) {
+            if (!COMMIT_SKIPPED(commit)) {
               GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
               COMMIT_SKIPPED(commit) = YES;
             }
@@ -177,93 +211,111 @@
         }
       }
     }
-  }
 
-  // Walk skipped commits ancestors
-  void (^skipBlock)(BOOL) = ^(BOOL updateTips) {
-    while (1) {
-      // Iterate over commits from list
-      GC_POINTER_LIST_FOR_LOOP(skipList, GCHistoryCommit*, commit) {
-        for (GCHistoryCommit* parent in commit.parents) {
-          // Check if commit was already skipped
-          if (COMMIT_SKIPPED(parent)) {
-            continue;
-          }
-
-          // If updating tips, make sure HEAD or references that are not leaves are not skipped
-          if (updateTips) {
-            XLOG_DEBUG_CHECK(!parent.leaf);
-            if ([headCommit isEqualToCommit:parent]) {
-              [tips addObject:parent];
-              continue;
-            }
-            if (!(_options & kGIGraphOption_SkipStaleBranchTips) || (parent.timeIntervalSinceReferenceDate >= staleTime)) {
-              if (parent.localBranches) {
-                BOOL resuscitate = YES;
-                for (GCHistoryCommit* child in parent.children) {
-                  if (!COMMIT_SKIPPED(child)) {
-                    resuscitate = NO;
-                    break;
-                  }
-                }
-                if (resuscitate) {
-                  [tips addObject:parent];
-                  continue;
-                }
-              }
-              if (parent.remoteBranches && !(_options & kGIGraphOption_SkipStandaloneRemoteBranchTips)) {
-                BOOL resuscitate = YES;
-                for (GCHistoryCommit* child in parent.children) {
-                  if (!COMMIT_SKIPPED(child)) {
-                    resuscitate = NO;
-                    break;
-                  }
-                }
-                if (resuscitate) {
-                  [tips addObject:parent];
-                  continue;
-                }
-              }
-
-              // Also make sure references that are upstream tips are not skipped
-              if ((_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) && [upstreamTips containsObject:parent]) {
-                continue;
+    // Remove remote standalone remote branch tips if needed (unless upstream)
+    if (_options & kGIGraphOption_SkipStandaloneRemoteBranchTips) {
+      for (GCHistoryRemoteBranch* branch in _history.remoteBranches) {
+        GCHistoryCommit* commit = branch.tipCommit;
+        if (!commit.localBranches && ![headCommit isEqualToCommit:commit]) {
+          if (!commit.tags || (_options & kGIGraphOption_SkipStandaloneTagTips)) {
+            if (!(_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) || ![upstreamTips containsObject:commit]) {
+              [tips removeObject:commit];
+              if (commit.leaf && !COMMIT_SKIPPED(commit)) {
+                GC_POINTER_LIST_APPEND(skipList, (__bridge void*)(commit));
+                COMMIT_SKIPPED(commit) = YES;
               }
             }
-          }
-
-          // A commit can be skipped if all its children are skipped
-          BOOL skip = YES;
-          for (GCHistoryCommit* child in parent.children) {
-            skip = COMMIT_SKIPPED(child);
-            if (!skip) {
-              break;
-            }
-          }
-
-          // Skip commit if applicable
-          if (skip) {
-            XLOG_DEBUG_CHECK(!updateTips || ![tips containsObject:parent]);
-            XLOG_DEBUG_CHECK(!GC_POINTER_LIST_CONTAINS(newSkipList, (__bridge void*)(parent)));
-            GC_POINTER_LIST_APPEND(newSkipList, (__bridge void*)(parent));
-            COMMIT_SKIPPED(parent) = YES;
           }
         }
       }
-
-      // If new list is empty we're done
-      if (!GC_POINTER_LIST_COUNT(newSkipList)) {
-        GC_POINTER_LIST_RESET(skipList);
-        break;
-      }
-
-      // Replace current list with new list
-      GC_POINTER_LIST_SWAP(newSkipList, skipList);
-      GC_POINTER_LIST_RESET(newSkipList);
     }
-  };
-  if (skipped) {
-    skipBlock(YES);
+
+    // Walk skipped commits ancestors
+    void (^skipBlock)(BOOL) = ^(BOOL updateTips) {
+      while (1) {
+        // Iterate over commits from list
+        GC_POINTER_LIST_FOR_LOOP(skipList, GCHistoryCommit*, commit) {
+          for (GCHistoryCommit* parent in commit.parents) {
+            // Check if commit was already skipped
+            if (COMMIT_SKIPPED(parent)) {
+              continue;
+            }
+
+            // If updating tips, make sure HEAD or references that are not leaves are not skipped
+            if (updateTips) {
+              XLOG_DEBUG_CHECK(!parent.leaf);
+              if ([headCommit isEqualToCommit:parent]) {
+                [tips addObject:parent];
+                continue;
+              }
+              if (!(_options & kGIGraphOption_SkipStaleBranchTips) || (parent.timeIntervalSinceReferenceDate >= staleTime)) {
+                if (parent.localBranches) {
+                  BOOL resuscitate = YES;
+                  for (GCHistoryCommit* child in parent.children) {
+                    if (!COMMIT_SKIPPED(child)) {
+                      resuscitate = NO;
+                      break;
+                    }
+                  }
+                  if (resuscitate) {
+                    [tips addObject:parent];
+                    continue;
+                  }
+                }
+                if (parent.remoteBranches && !(_options & kGIGraphOption_SkipStandaloneRemoteBranchTips)) {
+                  BOOL resuscitate = YES;
+                  for (GCHistoryCommit* child in parent.children) {
+                    if (!COMMIT_SKIPPED(child)) {
+                      resuscitate = NO;
+                      break;
+                    }
+                  }
+                  if (resuscitate) {
+                    [tips addObject:parent];
+                    continue;
+                  }
+                }
+
+                // Also make sure references that are upstream tips are not skipped
+                if ((_options & kGIGraphOption_PreserveUpstreamRemoteBranchTips) && [upstreamTips containsObject:parent]) {
+                  continue;
+                }
+              }
+            }
+
+            // A commit can be skipped if all its children are skipped
+            BOOL skip = YES;
+            for (GCHistoryCommit* child in parent.children) {
+              skip = COMMIT_SKIPPED(child);
+              if (!skip) {
+                break;
+              }
+            }
+
+            // Skip commit if applicable
+            if (skip) {
+              XLOG_DEBUG_CHECK(!updateTips || ![tips containsObject:parent]);
+              XLOG_DEBUG_CHECK(!GC_POINTER_LIST_CONTAINS(newSkipList, (__bridge void*)(parent)));
+              GC_POINTER_LIST_APPEND(newSkipList, (__bridge void*)(parent));
+              COMMIT_SKIPPED(parent) = YES;
+            }
+          }
+        }
+
+        // If new list is empty we're done
+        if (!GC_POINTER_LIST_COUNT(newSkipList)) {
+          GC_POINTER_LIST_RESET(skipList);
+          break;
+        }
+
+        // Replace current list with new list
+        GC_POINTER_LIST_SWAP(newSkipList, skipList);
+        GC_POINTER_LIST_RESET(newSkipList);
+      }
+    };
+    if (skipped) {
+      skipBlock(YES);
+    }
   }
 
   NSArray* tipsArray = tips.objects;
@@ -540,7 +592,7 @@
     for (NSUInteger i2 = 0, count2 = nodes.count; i2 < count2; ++i2) {
       GINode* node = nodes[i2];
       if (i2 == 0) {
-        XLOG_DEBUG_CHECK(node.commit.hasReferences || node.commit.leaf || (node.primaryLine == line.childLine) || [_history.HEADCommit isEqualToCommit:node.commit]);
+        XLOG_DEBUG_CHECK(node.commit.hasReferences || node.commit.leaf || (node.primaryLine == line.childLine) || [_history.HEADCommit isEqualToCommit:node.commit] || [_tipCommits containsObject:node.commit]);
       } else if (i2 == count2 - 1) {
         XLOG_DEBUG_CHECK(node.commit.root || (node.primaryLine == line.parentLine));
       } else {

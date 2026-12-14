@@ -19,6 +19,7 @@
 
 #import "KeychainAccessor.h"
 #import "AuthenticationWindowController.h"
+#import "BranchListViewController.h"
 
 #import <GitUpKit/GitUpKit.h>
 #import <GitUpKit/XLFacilityMacros.h>
@@ -38,6 +39,7 @@
 #define kSideViewIdentifier_Snapshots @"snapshots"
 #define kSideViewIdentifier_Reflog @"reflog"
 #define kSideViewIdentifier_Ancestors @"ancestors"
+#define kSideViewIdentifier_Branches @"branches"
 
 #define kRestorableStateKey_WindowMode @"windowMode"
 
@@ -56,7 +58,7 @@ typedef NS_ENUM(NSInteger, NavigationAction) {
   kNavigationAction_Previous
 };
 
-@interface Document () <NSToolbarDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, GCLiveRepositoryDelegate, GIWindowControllerDelegate, GIMapViewControllerDelegate, GISnapshotListViewControllerDelegate, GIUnifiedReflogViewControllerDelegate, GICommitListViewControllerDelegate, GICommitRewriterViewControllerDelegate, GICommitSplitterViewControllerDelegate, GIConflictResolverViewControllerDelegate>
+@interface Document () <NSToolbarDelegate, NSTextFieldDelegate, NSSearchFieldDelegate, GCLiveRepositoryDelegate, GIWindowControllerDelegate, GIMapViewControllerDelegate, BranchListViewControllerDelegate, GISnapshotListViewControllerDelegate, GIUnifiedReflogViewControllerDelegate, GICommitListViewControllerDelegate, GICommitRewriterViewControllerDelegate, GICommitSplitterViewControllerDelegate, GIConflictResolverViewControllerDelegate>
 @property(nonatomic, strong) AuthenticationWindowController* authenticationWindowController;
 @property(nonatomic) IBOutlet GICustomToolbarItem* navigateItem;
 @property(nonatomic) IBOutlet GICustomToolbarItem* titleItem;
@@ -105,6 +107,9 @@ static inline BOOL _WindowModeIsPrimary(NSString* mode) {
   GIUnifiedReflogViewController* _unifiedReflogViewController;
   GICommitListViewController* _searchResultsViewController;
   GICommitListViewController* _ancestorsViewController;
+  BranchListViewController* _branchListViewController;
+  NSView* _branchesView;
+  BOOL _updatingBranchesOfInterest;
   GIQuickViewController* _quickViewController;
   GIDiffViewController* _diffViewController;
   GICommitRewriterViewController* _commitRewriterViewController;
@@ -328,6 +333,10 @@ static void _CheckTimerCallBack(CFRunLoopTimerRef timer, void* info) {
   _ancestorsViewController = [[GICommitListViewController alloc] initWithRepository:_repository];
   _ancestorsViewController.delegate = self;
   [_ancestorsControllerView replaceWithView:_ancestorsViewController.view];
+
+  _branchListViewController = [[BranchListViewController alloc] init];
+  _branchListViewController.delegate = self;
+  _branchesView = _branchListViewController.view;
 
   _searchResultsViewController = [[GICommitListViewController alloc] initWithRepository:_repository];
   _searchResultsViewController.delegate = self;
@@ -842,6 +851,8 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
         [self _showHelpWithIdentifier:kSideViewIdentifier_Reflog];
       } else if (_ancestorsView.superview) {
         [self _showHelpWithIdentifier:kSideViewIdentifier_Ancestors];
+      } else if (_branchesView.superview) {
+        [self _showHelpWithIdentifier:kSideViewIdentifier_Branches];
       } else {
         [self _showHelpWithIdentifier:kWindowModeString_Map];
       }
@@ -1293,6 +1304,9 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
         } else if (_ancestorsView.superview) {
           [self toggleAncestors:nil];
           handled = YES;
+        } else if (_branchesView.superview) {
+          [self toggleBranches:nil];
+          handled = YES;
         }
       } else if ([characters isEqualToString:@" "]) {
         if (_searchView.superview) {
@@ -1377,6 +1391,9 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
   if (_searchView.superview) {
     [self commitListViewControllerDidChangeSelection:nil];
   }
+  if (_branchesView.superview && !_updatingBranchesOfInterest) {  // The history or the options hiding branches may have changed
+    [self _reloadBranchesView];
+  }
 
   id headBranch = _repository.history.HEADBranch;
   if (headBranch == nil) {
@@ -1433,6 +1450,31 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
 
 - (void)mapViewController:(GIMapViewController*)controller splitCommit:(GCHistoryCommit*)commit {
   [self _enterSplitWithCommit:commit];
+}
+
+#pragma mark - BranchListViewControllerDelegate
+
+- (void)branchListViewControllerDidChangeSelection:(BranchListViewController*)controller {
+  // Following all groups is saved as no restriction so that new remotes are followed too
+  NSSet* names = _branchListViewController.selectedNames;
+  BOOL followingAll = YES;
+  for (BranchListGroup* group in _branchListViewController.groups) {
+    if (![names containsObject:group.identifier]) {
+      followingAll = NO;
+      break;
+    }
+  }
+  _updatingBranchesOfInterest = YES;
+  _mapViewController.branchesOfInterest = followingAll ? nil : names;
+  _updatingBranchesOfInterest = NO;
+}
+
+- (void)branchListViewControllerDidChangeExpandedGroups:(BranchListViewController*)controller {
+  [_repository setUserInfo:[_branchListViewController.expandedGroupIdentifiers.allObjects sortedArrayUsingSelector:@selector(compare:)] forKey:kRepositoryUserInfoKey_ExpandedBranchGroups];
+}
+
+- (void)branchListViewControllerDidFinish:(BranchListViewController*)controller {
+  [self toggleBranches:nil];
 }
 
 #pragma mark - GISnapshotListViewControllerDelegate
@@ -1590,19 +1632,22 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
   }
 
   if ((item.action == @selector(focusSearch:)) || (item.action == @selector(performSearch:))) {
-    return [_windowMode isEqualToString:kWindowModeString_Map] && !_tagsView.superview && !_snapshotsView.superview && !_reflogView.superview && !_ancestorsView.superview && _searchReady;
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_tagsView.superview && !_snapshotsView.superview && !_reflogView.superview && !_ancestorsView.superview && !_branchesView.superview && _searchReady;
   }
   if (item.action == @selector(toggleTags:)) {
-    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_snapshotsView.superview && !_reflogView.superview && !_ancestorsView.superview ? YES : NO;
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_snapshotsView.superview && !_reflogView.superview && !_ancestorsView.superview && !_branchesView.superview ? YES : NO;
   }
   if (item.action == @selector(toggleSnapshots:)) {
-    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_reflogView.superview && !_ancestorsView.superview && _repository.snapshots.count ? YES : NO;
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_reflogView.superview && !_ancestorsView.superview && !_branchesView.superview && _repository.snapshots.count ? YES : NO;
   }
   if (item.action == @selector(toggleReflog:)) {
-    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_snapshotsView.superview && !_ancestorsView.superview ? YES : NO;
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_snapshotsView.superview && !_ancestorsView.superview && !_branchesView.superview ? YES : NO;
   }
   if (item.action == @selector(toggleAncestors:)) {
-    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_snapshotsView.superview && !_reflogView.superview && _repository.history.HEADCommit ? YES : NO;
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_snapshotsView.superview && !_reflogView.superview && !_branchesView.superview && _repository.history.HEADCommit ? YES : NO;
+  }
+  if (item.action == @selector(toggleBranches:)) {
+    return [_windowMode isEqualToString:kWindowModeString_Map] && !_searchView.superview && !_tagsView.superview && !_snapshotsView.superview && !_reflogView.superview && !_ancestorsView.superview ? YES : NO;
   }
 
   if (_repository.hasBackgroundOperationInProgress) {
@@ -1835,6 +1880,59 @@ static NSString* _StringFromRepositoryState(GCRepositoryState state) {
     [_mainWindow makeFirstResponder:nil];  // Force end-editing in search field to avoid close button remaining around
     [self _addSideView:_ancestorsView withIdentifier:kSideViewIdentifier_Ancestors completion:NULL];
     [_mainWindow makeFirstResponder:_ancestorsViewController.preferredFirstResponder];
+  }
+}
+
+- (void)_reloadBranchesView {
+  // List local branches first then the branches of each remote, all of them by descending score
+  NSMutableArray* identifiers = [[NSMutableArray alloc] init];
+  NSMutableDictionary* branches = [[NSMutableDictionary alloc] init];
+  NSMutableDictionary* titles = [[NSMutableDictionary alloc] init];
+  NSUInteger hiddenCount = 0;
+  for (GCHistoryBranchRank* rank in [_repository.history rankBranches]) {
+    GCBranch* branch = rank.branch;
+    if ([_mapViewController canShowBranch:branch]) {
+      NSString* identifier = [_mapViewController branchGroupForBranch:branch];
+      if (branches[identifier] == nil) {
+        branches[identifier] = [[NSMutableArray alloc] init];
+        titles[identifier] = [branch isKindOfClass:[GCRemoteBranch class]] ? [(GCRemoteBranch*)branch remoteName] : NSLocalizedString(@"Local Branches", nil);
+        [identifiers addObject:identifier];
+      }
+      [branches[identifier] addObject:branch];
+    } else {
+      ++hiddenCount;
+    }
+  }
+  [identifiers sortUsingSelector:@selector(localizedStandardCompare:)];  // "refs/heads/" comes before "refs/remotes/"
+  NSMutableArray* groups = [[NSMutableArray alloc] init];
+  for (NSString* identifier in identifiers) {
+    [groups addObject:[[BranchListGroup alloc] initWithIdentifier:identifier title:titles[identifier] branches:branches[identifier]]];
+  }
+
+  NSArray* expanded = [_repository userInfoForKey:kRepositoryUserInfoKey_ExpandedBranchGroups];
+  if (![expanded isKindOfClass:[NSArray class]]) {
+    expanded = identifiers.count ? @[ identifiers[0] ] : @[];  // Only the first group by default i.e. local branches
+  }
+  _branchListViewController.expandedGroupIdentifiers = [NSSet setWithArray:expanded];
+  _branchListViewController.selectedNames = _mapViewController.branchesOfInterest ?: [NSSet setWithArray:identifiers];  // All groups are followed by default
+  _branchListViewController.currentBranchName = _repository.history.HEADBranch.fullName;
+  _branchListViewController.hiddenBranchCount = hiddenCount;
+  _branchListViewController.groups = groups;
+}
+
+- (IBAction)toggleBranches:(id)sender {
+  if (_branchesView.superview) {
+    [self _removeSideView:_branchesView
+               completion:^{
+                 _branchListViewController.groups = @[];
+               }];
+    [_mainWindow makeFirstResponder:_mapViewController.preferredFirstResponder];
+  } else {
+    [self _reloadBranchesView];
+
+    [_mainWindow makeFirstResponder:nil];  // Force end-editing in search field to avoid close button remaining around
+    [self _addSideView:_branchesView withIdentifier:kSideViewIdentifier_Branches completion:NULL];
+    [_mainWindow makeFirstResponder:_branchListViewController.preferredFirstResponder];
   }
 }
 

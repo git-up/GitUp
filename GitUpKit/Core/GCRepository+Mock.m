@@ -40,6 +40,7 @@ static const git_oid* _CommitParentCallback(size_t idx, void* payload) {
   git_signature* signature = NULL;
   git_treebuilder* builder = NULL;
   git_oid treeOID;
+  NSTimeInterval time = NSTimeIntervalSince1970 - 1.0;
 
   // Create empty tree
   CALL_LIBGIT2_FUNCTION_GOTO(cleanup, git_treebuilder_new, &builder, self.private, NULL);
@@ -64,6 +65,7 @@ static const git_oid* _CommitParentCallback(size_t idx, void* payload) {
       NSString* tag = nil;
       NSString* localBranch = nil;
       NSString* remoteBranch = nil;
+      NSInteger days = -1;
       NSMutableArray* parents = [[NSMutableArray alloc] init];
       NSRange range = [string rangeOfCharacterFromSet:[[NSCharacterSet alphanumericCharacterSet] invertedSet]];
       if (range.location != NSNotFound) {
@@ -121,6 +123,21 @@ static const git_oid* _CommitParentCallback(size_t idx, void* payload) {
               break;
             }
 
+            // Date
+            case '@': {
+              NSUInteger end = index + 1;
+              while ((end < string.length) && [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[string characterAtIndex:end]]) {
+                ++end;
+              }
+              if (end == index + 1) {
+                GC_SET_GENERIC_ERROR(@"Missing number of days");
+                goto cleanup;
+              }
+              days = [[string substringWithRange:NSMakeRange(index + 1, end - index - 1)] integerValue];
+              index = end;
+              break;
+            }
+
             default: {
               XLOG_DEBUG_UNREACHABLE();
               GC_SET_GENERIC_ERROR(@"Invalid token");
@@ -142,7 +159,8 @@ static const git_oid* _CommitParentCallback(size_t idx, void* payload) {
       }
 
       // Create commit with empty tree
-      CALL_LIBGIT2_FUNCTION_GOTO(cleanup, git_signature_new, &signature, "user", "user@domain.com", NSTimeIntervalSince1970 + commits.count, 0);
+      time = days >= 0 ? NSTimeIntervalSince1970 + days * 24.0 * 3600.0 : time + 1.0;
+      CALL_LIBGIT2_FUNCTION_GOTO(cleanup, git_signature_new, &signature, "user", "user@domain.com", time, 0);
       git_oid oid;
       void* params[] = {cache, (__bridge void*)parents};
       CALL_LIBGIT2_FUNCTION_GOTO(cleanup, git_commit_create_from_callback, &oid, self.private, NULL, signature, signature, NULL, message.UTF8String, &treeOID, _CommitParentCallback, params);

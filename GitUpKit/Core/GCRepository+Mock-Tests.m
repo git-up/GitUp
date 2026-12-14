@@ -71,4 +71,14 @@ m0 - m1<master> - m2 - m3[origin/master] \n\
   XCTAssertNotNil([self.repository createMockCommitHierarchyFromNotation:notation force:YES error:NULL]);
 }
 
+- (void)testNotation_Dates {
+  XCTAssertNotNil([self.repository createMockCommitHierarchyFromNotation:@"a0 - a1@10 - a2<master> \n b0(a0)@3<topic>" force:NO error:NULL]);
+  GCHistory* history = [self.repository loadHistoryUsingSorting:kGCHistorySorting_None error:NULL];
+  XCTAssertNotNil(history);
+  XCTAssertEqual([history mockCommitWithName:@"a0"].timeIntervalSinceReferenceDate, 0.0);
+  XCTAssertEqual([history mockCommitWithName:@"a1"].timeIntervalSinceReferenceDate, 10.0 * 24.0 * 3600.0);
+  XCTAssertEqual([history mockCommitWithName:@"a2"].timeIntervalSinceReferenceDate, 10.0 * 24.0 * 3600.0 + 1.0);
+  XCTAssertEqual([history mockCommitWithName:@"b0"].timeIntervalSinceReferenceDate, 3.0 * 24.0 * 3600.0);
+}
+
 @end

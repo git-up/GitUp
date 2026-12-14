@@ -130,3 +130,49 @@
 }
 
 @end
+
+@implementation GCEmptyRepositoryTests (GIGraph)
+
+- (void)testGraph_TipCommits {
+  NSString* notation = @"\
+m0 - m1 - m2<master> \n\
+t0(m1) - t1 - t2<topic> \n\
+u0(m0) - u1<other>";
+  XCTAssertNotNil([self.repository createMockCommitHierarchyFromNotation:notation force:NO error:NULL]);
+  GCHistory* history = [self.repository loadHistoryUsingSorting:kGCHistorySorting_None error:NULL];
+  XCTAssertNotNil(history);
+  XCTAssertEqualObjects(history.HEADBranch.name, @"master");
+
+  // HEAD and the ancestors of the tip commits must be the only commits in the graph
+  GIGraph* graph = [[GIGraph alloc] initWithHistory:history options:0 tipCommits:@[ [history historyLocalBranchWithName:@"topic"].tipCommit ]];
+  NSMutableSet* messages = [[NSMutableSet alloc] init];
+  for (GINode* node in graph.nodes) {
+    if (!node.dummy) {
+      [messages addObject:node.commit.message];
+    }
+  }
+  XCTAssertEqualObjects(messages, ([NSSet setWithObjects:@"m0", @"m1", @"m2", @"t0", @"t1", @"t2", nil]));
+  XCTAssertEqual(((GILayer*)graph.layers[0]).nodes.count, 2);
+
+  // Tip commits do not need to have references
+  graph = [[GIGraph alloc] initWithHistory:history options:0 tipCommits:@[ [history mockCommitWithName:@"t1"] ]];
+  [messages removeAllObjects];
+  for (GINode* node in graph.nodes) {
+    if (!node.dummy) {
+      [messages addObject:node.commit.message];
+    }
+  }
+  XCTAssertEqualObjects(messages, ([NSSet setWithObjects:@"m0", @"m1", @"m2", @"t0", @"t1", nil]));
+
+  // No tip commits restricts the graph to HEAD
+  graph = [[GIGraph alloc] initWithHistory:history options:0 tipCommits:@[]];
+  [messages removeAllObjects];
+  for (GINode* node in graph.nodes) {
+    if (!node.dummy) {
+      [messages addObject:node.commit.message];
+    }
+  }
+  XCTAssertEqualObjects(messages, ([NSSet setWithObjects:@"m0", @"m1", @"m2", nil]));
+}
+
+@end

@@ -26,10 +26,14 @@ typedef NS_OPTIONS(NSUInteger, GIGraphOptions) {
   kGIGraphOption_PreserveUpstreamRemoteBranchTips = (1 << 4)
 };
 
+#define kGIGraphStaleBranchInterval (60 * 24 * 3600)  // 60 days
+
 @interface GIGraph : NSObject
 - (instancetype)initWithHistory:(GCHistory*)history options:(GIGraphOptions)options;  // The history sorting order is irrelevant as the graph is generated starting from the leaves
+- (instancetype)initWithHistory:(GCHistory*)history options:(GIGraphOptions)options tipCommits:(NSArray<GCHistoryCommit*>*)tipCommits;  // If "tipCommits" is not nil, the graph only contains HEAD and these commits along with their ancestors, and only kGIGraphOption_ShowVirtualTips is taken into account
 @property(nonatomic, readonly) GCHistory* history;
 @property(nonatomic, readonly) GIGraphOptions options;
+@property(nonatomic, readonly) NSArray<GCHistoryCommit*>* tipCommits;
 @property(nonatomic, readonly, getter=isEmpty) BOOL empty;
 
 @property(nonatomic, readonly) NSArray* branches;

@@ -17,6 +17,7 @@
 #import <GitUpKit/GCCore.h>
 
 // Extensions
+#import <GitUpKit/GCHistory+BranchRanking.h>
 #import <GitUpKit/GCHistory+Rewrite.h>
 #import <GitUpKit/GCRepository+Index.h>
 #import <GitUpKit/GCRepository+Utilities.h>

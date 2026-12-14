@@ -28,6 +28,7 @@
 @property(nonatomic, strong) GIGraph* graph;
 @property(nonatomic) BOOL showsTagLabels;
 @property(nonatomic) BOOL showsBranchLabels;
+@property(nonatomic, copy) NSSet<NSString*>* hiddenBranchNames;  // Full names of the branches not to show in titles and labels
 
 @property(nonatomic, weak) GINode* selectedNode;  // Setting this property directly does not call the delegate
 @property(nonatomic, weak) GCHistoryCommit* selectedCommit;  // Convenience method that wraps @selectedNode

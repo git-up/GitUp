@@ -98,6 +98,12 @@
 		E217535E1B91626C00BE234A /* GCSubmodule.h in Headers */ = {isa = PBXBuildFile; fileRef = E21739FC1A51FA6200EC6777 /* GCSubmodule.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		E217535F1B91626C00BE234A /* GCTag.h in Headers */ = {isa = PBXBuildFile; fileRef = E2C338E819F85C8600063D95 /* GCTag.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		E21753601B9162B600BE234A /* GCHistory+Rewrite.h in Headers */ = {isa = PBXBuildFile; fileRef = E2D414891A02D68700B99634 /* GCHistory+Rewrite.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B7A9F0032F0C000100A1B2C3 /* GCHistory+BranchRanking.h in Headers */ = {isa = PBXBuildFile; fileRef = B7A9F0002F0C000100A1B2C3 /* GCHistory+BranchRanking.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B7A9F0042F0C000100A1B2C3 /* GCHistory+BranchRanking.h in Headers */ = {isa = PBXBuildFile; fileRef = B7A9F0002F0C000100A1B2C3 /* GCHistory+BranchRanking.h */; settings = {ATTRIBUTES = (Public, ); }; };
+		B7A9F0052F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */ = {isa = PBXBuildFile; fileRef = B7A9F0012F0C000100A1B2C3 /* GCHistory+BranchRanking.m */; };
+		B7A9F0062F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */ = {isa = PBXBuildFile; fileRef = B7A9F0012F0C000100A1B2C3 /* GCHistory+BranchRanking.m */; };
+		B7A9F0072F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */ = {isa = PBXBuildFile; fileRef = B7A9F0012F0C000100A1B2C3 /* GCHistory+BranchRanking.m */; };
+		B7A9F0082F0C000100A1B2C3 /* GCHistory+BranchRanking-Tests.m in Sources */ = {isa = PBXBuildFile; fileRef = B7A9F0022F0C000100A1B2C3 /* GCHistory+BranchRanking-Tests.m */; };
 		E21753611B9162B600BE234A /* GCRepository+Index.h in Headers */ = {isa = PBXBuildFile; fileRef = E2790D451ACF12E200965A98 /* GCRepository+Index.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		E21753621B9162B600BE234A /* GCRepository+Utilities.h in Headers */ = {isa = PBXBuildFile; fileRef = E218A58C1A56706600DFF1DF /* GCRepository+Utilities.h */; settings = {ATTRIBUTES = (Public, ); }; };
 		E21753631B9162D100BE234A /* GitUpKit.h in Headers */ = {isa = PBXBuildFile; fileRef = E267E1AA1B84D6C500BAB377 /* GitUpKit.h */; settings = {ATTRIBUTES = (Public, ); }; };
@@ -567,6 +573,9 @@
 		E2C9FF871AA510170051B2AE /* GIUnifiedDiffView.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GIUnifiedDiffView.m; sourceTree = "<group>"; };
 		E2D414891A02D68700B99634 /* GCHistory+Rewrite.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "GCHistory+Rewrite.h"; sourceTree = "<group>"; };
 		E2D4148A1A02D68700B99634 /* GCHistory+Rewrite.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "GCHistory+Rewrite.m"; sourceTree = "<group>"; };
+		B7A9F0002F0C000100A1B2C3 /* GCHistory+BranchRanking.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = "GCHistory+BranchRanking.h"; sourceTree = "<group>"; };
+		B7A9F0012F0C000100A1B2C3 /* GCHistory+BranchRanking.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "GCHistory+BranchRanking.m"; sourceTree = "<group>"; };
+		B7A9F0022F0C000100A1B2C3 /* GCHistory+BranchRanking-Tests.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = "GCHistory+BranchRanking-Tests.m"; sourceTree = "<group>"; };
 		E2D4DEA01A4D562300B6AF66 /* GIGraph.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GIGraph.h; sourceTree = "<group>"; };
 		E2D4DEA11A4D562300B6AF66 /* GIGraph.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GIGraph.m; sourceTree = "<group>"; };
 		E2D4DEA21A4D562300B6AF66 /* GIGraphView.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = GIGraphView.h; sourceTree = "<group>"; };
@@ -777,6 +786,9 @@
 				E259C2D41A64FAA40079616B /* GCHistory+Rewrite-Tests.m */,
 				E2D414891A02D68700B99634 /* GCHistory+Rewrite.h */,
 				E2D4148A1A02D68700B99634 /* GCHistory+Rewrite.m */,
+				B7A9F0022F0C000100A1B2C3 /* GCHistory+BranchRanking-Tests.m */,
+				B7A9F0002F0C000100A1B2C3 /* GCHistory+BranchRanking.h */,
+				B7A9F0012F0C000100A1B2C3 /* GCHistory+BranchRanking.m */,
 				E2790D441ACF12E200965A98 /* GCRepository+Index-Tests.m */,
 				E2790D451ACF12E200965A98 /* GCRepository+Index.h */,
 				E2790D461ACF12E200965A98 /* GCRepository+Index.m */,
@@ -1006,6 +1018,7 @@
 				E217535F1B91626C00BE234A /* GCTag.h in Headers */,
 				E21753621B9162B600BE234A /* GCRepository+Utilities.h in Headers */,
 				E21753601B9162B600BE234A /* GCHistory+Rewrite.h in Headers */,
+				B7A9F0032F0C000100A1B2C3 /* GCHistory+BranchRanking.h in Headers */,
 				E26CDF261B9B86250050C920 /* GCOrderedSet.h in Headers */,
 				E2B987961B9172470097629D /* GIBranch.h in Headers */,
 				E2B987971B9172470097629D /* GIConstants.h in Headers */,
@@ -1056,6 +1069,7 @@
 				E267E1CF1B84D80500BAB377 /* GCRepository+Reset.h in Headers */,
 				E267E1D01B84D80500BAB377 /* GCRepository+Status.h in Headers */,
 				E267E1F01B84D85500BAB377 /* GCHistory+Rewrite.h in Headers */,
+				B7A9F0042F0C000100A1B2C3 /* GCHistory+BranchRanking.h in Headers */,
 				E267E1F11B84D85500BAB377 /* GCRepository+Index.h in Headers */,
 				743BF1841B871C0200E1CA49 /* GCOrderedSet.h in Headers */,
 				E267E2091B84DB4200BAB377 /* GIBranch.h in Headers */,
@@ -1304,6 +1318,7 @@
 				E21753801B91634C00BE234A /* GCSubmodule.m in Sources */,
 				E21753811B91634C00BE234A /* GCTag.m in Sources */,
 				E21753821B91635800BE234A /* GCHistory+Rewrite.m in Sources */,
+				B7A9F0052F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */,
 				E21753831B91635800BE234A /* GCRepository+Index.m in Sources */,
 				E21753841B91635800BE234A /* GCRepository+Utilities.m in Sources */,
 				E2B9878F1B9171D20097629D /* GIBranch.m in Sources */,
@@ -1354,6 +1369,7 @@
 				E267E1EB1B84D83100BAB377 /* GCSubmodule.m in Sources */,
 				E267E1EC1B84D83100BAB377 /* GCTag.m in Sources */,
 				E267E1ED1B84D84900BAB377 /* GCHistory+Rewrite.m in Sources */,
+				B7A9F0062F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */,
 				E267E1EE1B84D84900BAB377 /* GCRepository+Index.m in Sources */,
 				E267E1EF1B84D84900BAB377 /* GCRepository+Utilities.m in Sources */,
 				E267E2151B84DB6E00BAB377 /* GIBranch.m in Sources */,
@@ -1417,6 +1433,7 @@
 				E27E43071A74A96000D04ED1 /* GILine.m in Sources */,
 				E259C2E31A64FE710079616B /* GCRepository+Reset-Tests.m in Sources */,
 				E259C2D51A64FAA40079616B /* GCHistory+Rewrite-Tests.m in Sources */,
+				B7A9F0082F0C000100A1B2C3 /* GCHistory+BranchRanking-Tests.m in Sources */,
 				E2790D4E1ACF130A00965A98 /* GCIndex.m in Sources */,
 				E2790D4A1ACF12E200965A98 /* GCRepository+Index.m in Sources */,
 				DC040FC52BC9FECC00DF54D5 /* GCLiveRepository-Tests.m in Sources */,
@@ -1433,6 +1450,7 @@
 				E2C56CC41D71B3730011960D /* GCFoundation-Tests.m in Sources */,
 				E299D0161A749D27005035F7 /* GCRepository+Mock-Tests.m in Sources */,
 				E2D4148C1A02D68700B99634 /* GCHistory+Rewrite.m in Sources */,
+				B7A9F0072F0C000100A1B2C3 /* GCHistory+BranchRanking.m in Sources */,
 				E2146C8F1A57F3BC00F4550B /* GCObject.m in Sources */,
 				E2C338F419F85C8600063D95 /* GCRepository.m in Sources */,
 				E2F5C2811A8186C200C30739 /* GCSnapshot-Tests.m in Sources */,

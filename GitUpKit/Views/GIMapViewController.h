@@ -18,7 +18,7 @@
 #import <GitUpKit/GCLiveRepository+Conflicts.h>
 #import <GitUpKit/GCRepository.h>
 
-@class GIMapViewController, GIGraph, GINode, GCHistory, GCHistoryCommit, GCCommit;
+@class GIMapViewController, GIGraph, GINode, GCHistory, GCHistoryCommit, GCCommit, GCBranch;
 
 @protocol GIMapViewControllerDelegate <GCMergeConflictResolver>
 - (void)mapViewControllerDidReloadGraph:(GIMapViewController*)controller;
@@ -36,6 +36,9 @@
 @property(nonatomic, readonly) GCHistoryCommit* selectedCommit;  // Nil if no commit is selected
 @property(nonatomic, strong) GCHistory* previewHistory;
 @property(nonatomic) BOOL forceShowAllTips;
+@property(nonatomic, copy) NSSet<NSString*>* branchesOfInterest;  // Full names of the branches and names of the branch groups to restrict the map to (HEAD is always shown) - Saved in the repository user info - Nil (the default) shows all branches - The map is not restricted either if all the branches that can be shown are included
+- (NSString*)branchGroupForBranch:(GCBranch*)branch;  // "refs/heads/" or "refs/remotes/<remote>/" - A group of interest includes all its branches, even the ones created later
+- (BOOL)canShowBranch:(GCBranch*)branch;  // Returns NO if the tip of this GCHistoryLocalBranch or GCHistoryRemoteBranch of the repository history is hidden by the current options
 - (BOOL)selectCommit:(GCCommit*)commit;  // Also scrolls if needed to ensure commit is visible - Returns YES if commit was selected
 - (GINode*)nodeForCommit:(GCCommit*)commit;
 - (NSPoint)positionInViewForCommit:(GCCommit*)commit;
