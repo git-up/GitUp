@@ -266,7 +266,7 @@ static CFStringRef _CopyImageUTIForPathExtension(NSString* pathExtension) {
   NSString* workingDirectoryPath = self.repository.workingDirectoryPath;
   NSString* diffTemporaryDirectoryPath = GILaunchServicesLocator.diffTemporaryDirectoryPath;
   GCFileDiffChange change = _delta.change;
-  GCDiffType diffType = _delta.diff.type;
+  GCDiffType diffType = _delta.diffType;
   NSString* canonicalPath = _delta.canonicalPath;
   NSString* newFilePath = _delta.newFile.path;
   NSString* newFileSHA1 = _delta.newFile.SHA1;

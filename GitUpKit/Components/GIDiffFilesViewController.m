@@ -246,7 +246,8 @@ static NSImage* _untrackedImage = nil;
   [pasteboardItem setPropertyList:@(row) forType:GIPasteboardTypeFileRowIndex];
   [pasteboardItem setString:delta.canonicalPath forType:NSPasteboardTypeString];
 
-  NSString* path = [delta.diff.repository absolutePathForFile:delta.canonicalPath];
+  GCRepository* repository = delta.diff.repository ?: self.repository;
+  NSString* path = [repository absolutePathForFile:delta.canonicalPath];
   NSURL* url = [NSURL fileURLWithPath:path isDirectory:NO];
   [pasteboardItem setString:url.absoluteString forType:GIPasteboardTypeFileURL];
 
@@ -394,12 +395,12 @@ static NSImage* _untrackedImage = nil;
 
 - (void)filePromiseProvider:(NSFilePromiseProvider*)filePromiseProvider writePromiseToURL:(NSURL*)url completionHandler:(void (^)(NSError* errorOrNil))completionHandler {
   GCDiffDelta* delta = filePromiseProvider.userInfo;
-  GCRepository* repository = delta.diff.repository;
+  GCRepository* repository = delta.diff.repository ?: self.repository;
   NSString* SHA1 = [self _SHA1ForDelta:delta];
   NSError* error = nil;
   BOOL success = NO;
   BOOL isWorkingDirectorySide = (delta.change == kGCFileDiffChange_Untracked) ||
-                                (((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) &&
+                                (((delta.diffType == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diffType == kGCDiffType_WorkingDirectoryWithIndex)) &&
                                  (delta.change != kGCFileDiffChange_Deleted));
   if (isWorkingDirectorySide) {
     NSString* resolvedPath = nil;

@@ -51,6 +51,7 @@
 
 @implementation GIStashListViewController {
   GIDiffContentsViewController* _diffContentsViewController;
+  GCDiff* _diff;
   NSArray* _stashes;
   NSDateFormatter* _dateFormatter;
   GIStashCellView* _cachedCellView;
@@ -173,10 +174,12 @@
       [self presentError:error];
     }
     [_diffContentsViewController setDeltas:diff.deltas usingConflicts:nil];
+    _diff = diff;
     _dropButton.enabled = YES;
     _applyButton.enabled = YES;
   } else {
     [_diffContentsViewController setDeltas:nil usingConflicts:nil];
+    _diff = nil;
     _dropButton.enabled = NO;
     _applyButton.enabled = NO;
   }

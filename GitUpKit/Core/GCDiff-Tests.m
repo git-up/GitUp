@@ -234,4 +234,27 @@
   XCTAssertEqualObjects(delta.canonicalPath, @"hello_world.txt");
 }
 
+- (void)testDiffDeltaRetainsDiffTypeAfterDiffDeallocation {
+  GCCommit* secondCommit = [self makeCommitWithUpdatedFileAtPath:@"hello_world.txt" string:@"Updated\n" message:@"Second commit"];
+  XCTAssertNotNil(secondCommit);
+
+  GCDiffDelta* delta = nil;
+  @autoreleasepool {
+    GCDiff* diff = [self.repository diffCommit:secondCommit withCommit:self.initialCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+    XCTAssertNotNil(diff);
+    XCTAssertEqual(diff.deltas.count, 1);
+    delta = diff.deltas[0];
+    XCTAssertEqual(delta.diff, diff);
+    XCTAssertEqual(delta.diffType, kGCDiffType_CommitWithCommit);
+  }
+  XCTAssertNil(delta.diff);
+  XCTAssertEqual(delta.diffType, kGCDiffType_CommitWithCommit);
+
+  GCDiff* liveDiff = [self.repository diffCommit:secondCommit withCommit:self.initialCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertNotNil(liveDiff);
+  XCTAssertEqual(liveDiff.deltas.count, 1);
+  XCTAssertFalse([delta isEqualToDelta:liveDiff.deltas[0]]);
+  XCTAssertNil([self.repository makePatchForDiffDelta:delta isBinary:NULL error:NULL]);
+}
+
 @end

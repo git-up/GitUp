@@ -336,6 +336,7 @@ static NSImage* _untrackedImage = nil;
       if (cache) {
         GIDiffContentData* oldData = CFDictionaryGetValue(cache, (__bridge const void*)delta.canonicalPath);
         if (!conflict && !oldData.conflict && [oldData.delta isEqualToDelta:delta]) {  // Ignore cache for conflicts
+          oldData.delta = delta;
           data = oldData;
         }
         if (!oldData) {

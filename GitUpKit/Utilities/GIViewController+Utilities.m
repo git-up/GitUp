@@ -512,7 +512,7 @@
 
     NSString* newPath;
     BOOL newPathIsReadOnlyTemporary = NO;
-    if ((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) {
+    if ((delta.diffType == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diffType == kGCDiffType_WorkingDirectoryWithIndex)) {
       NSString* resolvedPath = nil;
       GCLFSResolutionStatus status = [self.repository resolveWorkingDirectoryFile:delta.newFile.path
                                                                   exportDirectory:GILaunchServicesLocator.diffTemporaryDirectoryPath

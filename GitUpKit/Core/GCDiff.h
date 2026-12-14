@@ -89,7 +89,8 @@ typedef void (^GCDiffEndHunkHandler)(void);
  Conflicted      x        [X]
  */
 @interface GCDiffDelta : NSObject
-@property(nonatomic, readonly) GCDiff* diff;  // NOT RETAINED
+@property(nonatomic, readonly, weak) GCDiff* diff;  // NOT RETAINED
+@property(nonatomic, readonly) GCDiffType diffType;
 @property(nonatomic) GCFileDiffChange change;
 @property(nonatomic, readonly) GCDiffFile* oldFile;
 @property(nonatomic, readonly) GCDiffFile* newFile;
