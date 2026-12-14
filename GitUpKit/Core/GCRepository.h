@@ -90,6 +90,11 @@ typedef NS_ENUM(NSUInteger, GCLFSResolutionStatus) {
                resolvingLFSWithExpectedSize:(uint64_t*)expectedLFSSize
                        allowPointerFallback:(BOOL)allowPointerFallback
                                       error:(NSError**)error;
+- (GCLFSResolutionStatus)resolveBlobWithSHA1:(NSString*)sha1
+                                  exportPath:(NSString*)exportPath
+                                resolvedPath:(NSString**)resolvedPath
+                             expectedLFSSize:(uint64_t*)expectedLFSSize
+                                       error:(NSError**)error;
 - (GCLFSResolutionStatus)resolveWorkingDirectoryFile:(NSString*)path
                                      exportDirectory:(NSString*)exportDirectory
                                         resolvedPath:(NSString**)resolvedPath

@@ -17,6 +17,8 @@
 #error This file requires ARC
 #endif
 
+#import <sys/stat.h>
+
 #import "GCTestCase.h"
 
 @implementation GCTests (GCRepository)
@@ -328,6 +330,19 @@
   XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
   XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:missingPath]);
 
+  NSString* missingResolvedPath = @"sentinel";
+  expectedSize = 0;
+  status = [self.repository resolveBlobWithSHA1:pointerBlobSHA1
+                                     exportPath:missingPath
+                                   resolvedPath:&missingResolvedPath
+                                expectedLFSSize:&expectedSize
+                                          error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_MissingObject);
+  XCTAssertNil(error);
+  XCTAssertNil(missingResolvedPath);
+  XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
+  XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:missingPath]);
+
   // 2. Populate local .git/lfs/objects/<aa>/<bb>/<oid> and verify resolution + same-size destination overwrite
   NSString* lfsObjectDir = [[[[self.repository.repositoryPath stringByAppendingPathComponent:@"lfs"]
       stringByAppendingPathComponent:@"objects"]
@@ -401,6 +416,50 @@
                                          error:&error];
   XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
   XCTAssertEqualObjects([NSData dataWithContentsOfFile:customResolvedPath], actualImageBytes);
+
+  // 6. Zero-copy resolveBlobWithSHA1 returns local LFS object directly without writing exportPath
+  NSString* unusedExportPath = [tempDir stringByAppendingPathComponent:@"should-not-exist.png"];
+  NSString* directResolvedPath = nil;
+  expectedSize = 0;
+  status = [self.repository resolveBlobWithSHA1:pointerBlobSHA1
+                                     exportPath:unusedExportPath
+                                   resolvedPath:&directResolvedPath
+                                expectedLFSSize:&expectedSize
+                                          error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqual(expectedSize, (uint64_t)actualImageBytes.length);
+  XCTAssertEqualObjects(directResolvedPath, [customRelObjectDir stringByAppendingPathComponent:lfsOID]);
+  XCTAssertFalse([[NSFileManager defaultManager] fileExistsAtPath:unusedExportPath]);
+
+  // 7. Re-exporting over a read-only (0400) temporary file succeeds via atomic replace
+  XCTAssertEqual(chmod(resolvedWorkdirPath.fileSystemRepresentation, S_IRUSR), 0);
+  NSString* reExportedWorkdirPath = nil;
+  status = [self.repository resolveWorkingDirectoryFile:@"image.png"
+                                        exportDirectory:tempDir
+                                           resolvedPath:&reExportedWorkdirPath
+                                        expectedLFSSize:NULL
+                                                  error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_Resolved);
+  XCTAssertEqualObjects(reExportedWorkdirPath, resolvedWorkdirPath);
+  XCTAssertEqualObjects([NSData dataWithContentsOfFile:reExportedWorkdirPath], actualImageBytes);
+
+  // 8. Non-LFS blob exports atomically via resolveBlobWithSHA1
+  GCCommit* plainCommit = [self makeCommitWithUpdatedFileAtPath:@"plain.txt" string:@"hello plain blob\n" message:@"Add plain file"];
+  XCTAssertNotNil(plainCommit);
+  GCDiff* plainDiff = [self.repository diffCommit:plainCommit withCommit:pointerCommit filePattern:nil options:0 maxInterHunkLines:0 maxContextLines:0 error:NULL];
+  XCTAssertEqual(plainDiff.deltas.count, 1U);
+  GCDiffDelta* plainDelta = plainDiff.deltas.firstObject;
+  NSString* plainBlobSHA1 = plainDelta.newFile.SHA1;
+  NSString* plainExportPath = [tempDir stringByAppendingPathComponent:@"plain.txt"];
+  NSString* plainResolvedPath = nil;
+  status = [self.repository resolveBlobWithSHA1:plainBlobSHA1
+                                     exportPath:plainExportPath
+                                   resolvedPath:&plainResolvedPath
+                                expectedLFSSize:NULL
+                                          error:&error];
+  XCTAssertEqual(status, kGCLFSResolutionStatus_NotLFS);
+  XCTAssertEqualObjects(plainResolvedPath, plainExportPath);
+  XCTAssertEqualObjects([NSString stringWithContentsOfFile:plainResolvedPath encoding:NSUTF8StringEncoding error:NULL], @"hello plain blob\n");
 
   [[NSFileManager defaultManager] removeItemAtPath:tempDir error:NULL];
 }

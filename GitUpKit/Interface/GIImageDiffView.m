@@ -14,7 +14,99 @@
 #define kMaxImageDimension 4000
 #define kStatusBannerHeight 24
 #define kMissingOnlyHeight 84
-#define kMinNonPointerCacheFileSize 1024
+#define kMaxGitLFSPointerSize 1024
+
+static NSString* _CachedNonPointerBlobPath(NSString* tempDirectory, NSString* sha1, NSString* originalPath, NSString** outExportPath) {
+  if (tempDirectory.length == 0) {
+    if (outExportPath) {
+      *outExportPath = nil;
+    }
+    return nil;
+  }
+  NSString* exportPath = [tempDirectory stringByAppendingPathComponent:sha1];
+  NSString* extension = originalPath.pathExtension;
+  if (extension.length > 0) {
+    exportPath = [exportPath stringByAppendingPathExtension:extension];
+  }
+  if (outExportPath) {
+    *outExportPath = exportPath;
+  }
+  struct stat fileInfo;
+  if ((stat(exportPath.fileSystemRepresentation, &fileInfo) == 0) && S_ISREG(fileInfo.st_mode) && (fileInfo.st_size >= kMaxGitLFSPointerSize)) {
+    return exportPath;
+  }
+  return nil;
+}
+
+static NSString* _ResolveWorkingDirectoryImagePath(GCRepository* (^getRepository)(void),
+                                                   NSString* workingDirectoryPath,
+                                                   NSString* relativePath,
+                                                   BOOL* outMissingLFS,
+                                                   uint64_t* outExpectedLFSSize) {
+  if ((workingDirectoryPath.length == 0) || (relativePath.length == 0)) {
+    return nil;
+  }
+  NSString* fullPath = [workingDirectoryPath stringByAppendingPathComponent:relativePath];
+  struct stat fileInfo;
+  if ((stat(fullPath.fileSystemRepresentation, &fileInfo) != 0) || !S_ISREG(fileInfo.st_mode)) {
+    return nil;
+  }
+  if ((fileInfo.st_size == 0) || (fileInfo.st_size >= kMaxGitLFSPointerSize)) {
+    return fullPath;
+  }
+  NSString* resolvedPath = nil;
+  uint64_t expectedSize = 0;
+  GCLFSResolutionStatus status = [getRepository() resolveWorkingDirectoryFile:relativePath
+                                                              exportDirectory:nil
+                                                                 resolvedPath:&resolvedPath
+                                                              expectedLFSSize:&expectedSize
+                                                                        error:NULL];
+  if (status == kGCLFSResolutionStatus_MissingObject) {
+    *outMissingLFS = YES;
+    *outExpectedLFSSize = expectedSize;
+    return nil;
+  }
+  if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
+    return resolvedPath;
+  }
+  return nil;
+}
+
+static NSString* _ResolveBlobImagePath(GCRepository* (^getRepository)(void),
+                                       NSString* tempDirectory,
+                                       NSString* sha1,
+                                       NSString* originalPath,
+                                       BOOL* outMissingLFS,
+                                       uint64_t* outExpectedLFSSize) {
+  NSString* exportPath = nil;
+  NSString* cachedPath = _CachedNonPointerBlobPath(tempDirectory, sha1, originalPath, &exportPath);
+  if (cachedPath) {
+    return cachedPath;
+  }
+  NSString* resolvedPath = nil;
+  uint64_t expectedSize = 0;
+  GCLFSResolutionStatus status = [getRepository() resolveBlobWithSHA1:sha1
+                                                           exportPath:exportPath
+                                                         resolvedPath:&resolvedPath
+                                                      expectedLFSSize:&expectedSize
+                                                                error:NULL];
+  if (status == kGCLFSResolutionStatus_MissingObject) {
+    *outMissingLFS = YES;
+    *outExpectedLFSSize = expectedSize;
+    return nil;
+  }
+  if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
+    return resolvedPath;
+  }
+  return nil;
+}
+
+static CFStringRef _CopyImageUTIForPathExtension(NSString* pathExtension) {
+  if (pathExtension.length == 0) {
+    return NULL;
+  }
+  return UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, (__bridge CFStringRef)pathExtension, NULL);
+}
 
 @interface GIImageDiffView ()
 @property(nonatomic, strong) NSPanGestureRecognizer* panGestureRecognizer;
@@ -35,6 +127,8 @@
 @property(nonatomic) NSSize oldImageSize;
 @property(nonatomic) NSSize currentImageSize;
 @property(nonatomic) NSUInteger loadGeneration;
+@property(nonatomic, strong) NSOperation* loadOperation;
+@property(nonatomic) BOOL hasCompletedLoading;
 @property(nonatomic) BOOL isLoadingImages;
 @property(nonatomic) BOOL oldHasImageSource;
 @property(nonatomic) BOOL currentHasImageSource;
@@ -45,12 +139,29 @@
 @end
 
 @implementation GIImageDiffView
+
++ (NSOperationQueue*)_imageLoadingQueue {
+  static NSOperationQueue* queue = nil;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    queue = [[NSOperationQueue alloc] init];
+    queue.name = @"co.gitup.image-diff-loader";
+    queue.maxConcurrentOperationCount = 2;
+    queue.qualityOfService = NSQualityOfServiceUserInitiated;
+  });
+  return queue;
+}
+
 - (id)initWithRepository:(GCLiveRepository*)repository {
   self = [super initWithFrame:CGRectZero];
   self.repository = repository;
   _percentage = 0.5;
   [self setupView];
   return self;
+}
+
+- (void)dealloc {
+  [_loadOperation cancel];
 }
 
 - (void)setupView {
@@ -109,7 +220,10 @@
 - (void)setDelta:(GCDiffDelta*)delta {
   if (delta != _delta) {
     _delta = delta;
-    NSUInteger generation = ++_loadGeneration;
+    [_loadOperation cancel];
+    _loadOperation = nil;
+    ++_loadGeneration;
+    _hasCompletedLoading = NO;
     _isLoadingImages = NO;
     _oldImageView.image = nil;
     _currentImageView.image = nil;
@@ -122,118 +236,178 @@
     _oldExpectedLFSSize = 0;
     _currentExpectedLFSSize = 0;
 
-    NSString* currentPath = _delta ? [self resolveCurrentImagePath] : nil;
-    NSString* oldPath = _delta ? [self resolveOldImagePath] : nil;
-    if (currentPath) {
-      _currentHasImageSource = YES;
-      _currentImageSize = [self imageSizeWithoutLoadingFromPath:currentPath];
-    }
-    if (oldPath) {
-      _oldHasImageSource = YES;
-      _oldImageSize = [self imageSizeWithoutLoadingFromPath:oldPath];
-    }
-
     [self updateStatusMessage];
-    if (currentPath || oldPath) {
-      _isLoadingImages = YES;
-      dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSImage* currentImage = currentPath ? [self generateLimitedSizeImageFromPath:currentPath] : nil;
-        NSImage* oldImage = oldPath ? [self generateLimitedSizeImageFromPath:oldPath] : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-          if (self.loadGeneration != generation) {
-            return;
-          }
-          self.isLoadingImages = NO;
-          self.currentImageView.image = currentImage;
-          self.oldImageView.image = oldImage;
-          [self setNeedsDisplay:YES];
-        });
+    self.percentage = 0.5;
+    if (_delta && self.superview) {
+      [self _startLoadingIfNeeded];
+    }
+  }
+}
+
+- (void)viewDidMoveToSuperview {
+  [super viewDidMoveToSuperview];
+  if (self.superview) {
+    [self _startLoadingIfNeeded];
+  } else if (!_hasCompletedLoading && _loadOperation) {
+    [_loadOperation cancel];
+    _loadOperation = nil;
+    ++_loadGeneration;
+    _isLoadingImages = NO;
+  }
+}
+
+- (void)_startLoadingIfNeeded {
+  if (!_delta || _hasCompletedLoading || _loadOperation) {
+    return;
+  }
+
+  NSUInteger generation = _loadGeneration;
+  NSString* repositoryPath = self.repository.repositoryPath;
+  NSString* workingDirectoryPath = self.repository.workingDirectoryPath;
+  NSString* diffTemporaryDirectoryPath = GILaunchServicesLocator.diffTemporaryDirectoryPath;
+  GCFileDiffChange change = _delta.change;
+  GCDiffType diffType = _delta.diff.type;
+  NSString* canonicalPath = _delta.canonicalPath;
+  NSString* newFilePath = _delta.newFile.path;
+  NSString* newFileSHA1 = _delta.newFile.SHA1;
+  NSString* oldFilePath = _delta.oldFile.path;
+  NSString* oldFileSHA1 = _delta.oldFile.SHA1;
+
+  _isLoadingImages = YES;
+  [self setNeedsDisplay:YES];
+
+  __weak typeof(self) weakSelf = self;
+  NSBlockOperation* operation = [[NSBlockOperation alloc] init];
+  __weak NSBlockOperation* weakOperation = operation;
+  [operation addExecutionBlock:^{
+    @autoreleasepool {
+      if (weakOperation.isCancelled) {
+        return;
+      }
+
+      __block GCRepository* backgroundRepository = nil;
+      GCRepository* (^getBackgroundRepository)(void) = ^GCRepository* {
+        if (!backgroundRepository && (repositoryPath.length > 0)) {
+          backgroundRepository = [[GCRepository alloc] initWithExistingLocalRepository:repositoryPath error:NULL];
+        }
+        return backgroundRepository;
+      };
+
+      NSString* currentPath = nil;
+      NSString* currentExtension = nil;
+      BOOL currentMissingLFS = NO;
+      uint64_t currentExpectedLFSSize = 0;
+
+      if (change != kGCFileDiffChange_Deleted) {
+        BOOL isWorkingDirectorySide = (change == kGCFileDiffChange_Untracked) ||
+                                      (diffType == kGCDiffType_WorkingDirectoryWithCommit) ||
+                                      (diffType == kGCDiffType_WorkingDirectoryWithIndex);
+        if (isWorkingDirectorySide) {
+          NSString* relativePath = newFilePath ?: canonicalPath;
+          currentExtension = relativePath.pathExtension;
+          currentPath = _ResolveWorkingDirectoryImagePath(getBackgroundRepository,
+                                                          workingDirectoryPath,
+                                                          relativePath,
+                                                          &currentMissingLFS,
+                                                          &currentExpectedLFSSize);
+        }
+
+        if (!currentPath && !currentMissingLFS && (newFileSHA1 != nil)) {
+          currentExtension = newFilePath.pathExtension;
+          currentPath = _ResolveBlobImagePath(getBackgroundRepository,
+                                              diffTemporaryDirectoryPath,
+                                              newFileSHA1,
+                                              newFilePath,
+                                              &currentMissingLFS,
+                                              &currentExpectedLFSSize);
+        }
+      }
+
+      if (weakOperation.isCancelled) {
+        backgroundRepository = nil;
+        return;
+      }
+
+      NSString* oldPath = nil;
+      NSString* oldExtension = nil;
+      BOOL oldMissingLFS = NO;
+      uint64_t oldExpectedLFSSize = 0;
+
+      if ((change != kGCFileDiffChange_Added) && (change != kGCFileDiffChange_Untracked) && (oldFileSHA1 != nil)) {
+        oldExtension = oldFilePath.pathExtension;
+        oldPath = _ResolveBlobImagePath(getBackgroundRepository,
+                                        diffTemporaryDirectoryPath,
+                                        oldFileSHA1,
+                                        oldFilePath,
+                                        &oldMissingLFS,
+                                        &oldExpectedLFSSize);
+      }
+
+      backgroundRepository = nil;
+
+      if (weakOperation.isCancelled) {
+        return;
+      }
+
+      NSSize currentImageSize = currentPath ? [GIImageDiffView _imageSizeFromPath:currentPath pathExtension:currentExtension] : NSZeroSize;
+      NSImage* currentImage = currentPath ? [GIImageDiffView _generateLimitedSizeImageFromPath:currentPath pathExtension:currentExtension] : nil;
+
+      if (weakOperation.isCancelled) {
+        return;
+      }
+
+      NSSize oldImageSize = oldPath ? [GIImageDiffView _imageSizeFromPath:oldPath pathExtension:oldExtension] : NSZeroSize;
+      NSImage* oldImage = oldPath ? [GIImageDiffView _generateLimitedSizeImageFromPath:oldPath pathExtension:oldExtension] : nil;
+
+      if (weakOperation.isCancelled) {
+        return;
+      }
+
+      BOOL currentHasImageSource = (currentPath != nil);
+      BOOL oldHasImageSource = (oldPath != nil);
+
+      dispatch_async(dispatch_get_main_queue(), ^{
+        GIImageDiffView* strongSelf = weakSelf;
+        if (!strongSelf || (strongSelf.loadGeneration != generation)) {
+          return;
+        }
+        BOOL previousStatusHidden = strongSelf.statusTextField.hidden;
+        BOOL previousHasAnyImage = [strongSelf hasAnyAvailableImage];
+        NSSize previousOriginalSize = [strongSelf originalDiffImageSize];
+
+        strongSelf.loadOperation = nil;
+        strongSelf.hasCompletedLoading = YES;
+        strongSelf.isLoadingImages = NO;
+        strongSelf.currentHasImageSource = currentHasImageSource;
+        strongSelf.oldHasImageSource = oldHasImageSource;
+        strongSelf.currentImageSize = currentImageSize;
+        strongSelf.oldImageSize = oldImageSize;
+        strongSelf.currentMissingLFS = currentMissingLFS;
+        strongSelf.oldMissingLFS = oldMissingLFS;
+        strongSelf.currentExpectedLFSSize = currentExpectedLFSSize;
+        strongSelf.oldExpectedLFSSize = oldExpectedLFSSize;
+        strongSelf.currentImageView.image = currentImage;
+        strongSelf.oldImageView.image = oldImage;
+
+        [strongSelf updateStatusMessage];
+        [strongSelf setNeedsDisplay:YES];
+
+        BOOL layoutChanged = (previousStatusHidden != strongSelf.statusTextField.hidden) ||
+                             (previousHasAnyImage != [strongSelf hasAnyAvailableImage]) ||
+                             !NSEqualSizes(previousOriginalSize, [strongSelf originalDiffImageSize]);
+        if (layoutChanged && [strongSelf.delegate respondsToSelector:@selector(imageDiffViewDidUpdateLayout:)]) {
+          [strongSelf.delegate imageDiffViewDidUpdateLayout:strongSelf];
+        }
       });
     }
-    self.percentage = 0.5;
-  }
+  }];
+  _loadOperation = operation;
+  [[GIImageDiffView _imageLoadingQueue] addOperation:operation];
 }
 
 - (void)setPercentage:(CGFloat)percentage {
   _percentage = percentage;
   [self setNeedsDisplay:true];
-}
-
-- (NSString*)_exportBlobImageForSHA1:(NSString*)sha1
-                        originalPath:(NSString*)originalPath
-                          missingLFS:(BOOL*)missingLFS
-                     expectedLFSSize:(uint64_t*)expectedLFSSize {
-  NSString* exportPath = [GILaunchServicesLocator.diffTemporaryDirectoryPath stringByAppendingPathComponent:sha1];
-  NSString* extension = originalPath.pathExtension;
-  if (extension.length > 0) {
-    exportPath = [exportPath stringByAppendingPathExtension:extension];
-  }
-  struct stat fileInfo;
-  if ((stat(exportPath.fileSystemRepresentation, &fileInfo) == 0) && S_ISREG(fileInfo.st_mode) && (fileInfo.st_size >= kMinNonPointerCacheFileSize)) {
-    return exportPath;
-  }
-  uint64_t lfsSize = 0;
-  GCLFSResolutionStatus status = [self.repository exportBlobWithSHA1:sha1
-                                                              toPath:exportPath
-                                        resolvingLFSWithExpectedSize:&lfsSize
-                                                allowPointerFallback:NO
-                                                               error:NULL];
-  if (status == kGCLFSResolutionStatus_MissingObject) {
-    *missingLFS = YES;
-    *expectedLFSSize = lfsSize;
-    return nil;
-  }
-  if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
-    return exportPath;
-  }
-  return nil;
-}
-
-- (NSString*)resolveCurrentImagePath {
-  if (_delta.change == kGCFileDiffChange_Deleted) {
-    return nil;
-  }
-
-  GCDiffType diffType = _delta.diff.type;
-  BOOL isWorkingDirectorySide = (_delta.change == kGCFileDiffChange_Untracked) ||
-                                (diffType == kGCDiffType_WorkingDirectoryWithCommit) ||
-                                (diffType == kGCDiffType_WorkingDirectoryWithIndex);
-  if (isWorkingDirectorySide) {
-    NSString* relativePath = _delta.newFile ? _delta.newFile.path : _delta.canonicalPath;
-    NSString* resolvedPath = nil;
-    uint64_t expectedSize = 0;
-    GCLFSResolutionStatus status = [self.repository resolveWorkingDirectoryFile:relativePath
-                                                                exportDirectory:GILaunchServicesLocator.diffTemporaryDirectoryPath
-                                                                   resolvedPath:&resolvedPath
-                                                                expectedLFSSize:&expectedSize
-                                                                          error:NULL];
-    if (status == kGCLFSResolutionStatus_MissingObject) {
-      _currentMissingLFS = YES;
-      _currentExpectedLFSSize = expectedSize;
-      return nil;
-    }
-    if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
-      return resolvedPath;
-    }
-  }
-
-  if (_delta.newFile.SHA1 != nil) {
-    return [self _exportBlobImageForSHA1:_delta.newFile.SHA1
-                            originalPath:_delta.newFile.path
-                              missingLFS:&_currentMissingLFS
-                         expectedLFSSize:&_currentExpectedLFSSize];
-  }
-  return nil;
-}
-
-- (NSString*)resolveOldImagePath {
-  if ((_delta.change == kGCFileDiffChange_Added) || (_delta.change == kGCFileDiffChange_Untracked) || (_delta.oldFile.SHA1 == nil)) {
-    return nil;
-  }
-  return [self _exportBlobImageForSHA1:_delta.oldFile.SHA1
-                          originalPath:_delta.oldFile.path
-                            missingLFS:&_oldMissingLFS
-                       expectedLFSSize:&_oldExpectedLFSSize];
 }
 
 - (BOOL)hasAnyAvailableImage {
@@ -268,19 +442,18 @@
   _statusTextField.hidden = (message == nil);
 }
 
-- (NSSize)imageSizeWithoutLoadingFromPath:(NSString*)path {
++ (NSSize)_imageSizeFromPath:(NSString*)path pathExtension:(NSString*)pathExtension {
   NSURL* imageFileURL = [NSURL fileURLWithPath:path];
-  CFStringRef fileUTI = UTTypeCreatePreferredIdentifierForTag(kUTTagClassFilenameExtension, (__bridge CFStringRef)path.pathExtension, NULL);
+  NSString* effectiveExtension = pathExtension.length > 0 ? pathExtension : path.pathExtension;
+  CFStringRef fileUTI = _CopyImageUTIForPathExtension(effectiveExtension);
   BOOL isPDF = fileUTI ? [(__bridge NSString*)fileUTI isEqualToString:@"com.adobe.pdf"] : NO;
-  if (fileUTI) {
-    CFRelease(fileUTI);
-  }
+  NSDictionary* sourceOptions = fileUTI ? @{(id)kCGImageSourceTypeIdentifierHint : (__bridge NSString*)fileUTI} : nil;
 
   CGFloat width = 0.0f;
   CGFloat height = 0.0f;
 
   if (isPDF) {
-    CGPDFDocumentRef document = CGPDFDocumentCreateWithURL((CFURLRef)imageFileURL);
+    CGPDFDocumentRef document = CGPDFDocumentCreateWithURL((__bridge CFURLRef)imageFileURL);
     if (document) {
       CGPDFPageRef page = CGPDFDocumentGetPage(document, 1);
       if (page) {
@@ -291,7 +464,7 @@
       CGPDFDocumentRelease(document);
     }
   } else {
-    CGImageSourceRef imageSource = CGImageSourceCreateWithURL((CFURLRef)imageFileURL, NULL);
+    CGImageSourceRef imageSource = CGImageSourceCreateWithURL((__bridge CFURLRef)imageFileURL, (__bridge CFDictionaryRef)sourceOptions);
     if (imageSource != NULL) {
       CFDictionaryRef imageProperties = CGImageSourceCopyPropertiesAtIndex(imageSource, 0, NULL);
       CFRelease(imageSource);
@@ -321,37 +494,71 @@
   }
 
   if ((width <= 0.0f) || (height <= 0.0f)) {
-    NSImageRep* imageRep = [NSImageRep imageRepWithContentsOfFile:path];
+    NSImageRep* imageRep = path.pathExtension.length > 0 ? [NSImageRep imageRepWithContentsOfFile:path] : nil;
+    if (!imageRep) {
+      NSData* data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+      if (data.length > 0) {
+        Class repClass = fileUTI ? [NSImageRep imageRepClassForType:(__bridge NSString*)fileUTI] : Nil;
+        if (repClass && [repClass respondsToSelector:@selector(imageRepWithData:)]) {
+          imageRep = [repClass imageRepWithData:data];
+        }
+        if (!imageRep) {
+          NSImage* fallbackImage = [[NSImage alloc] initWithData:data];
+          if ((fallbackImage.size.width > 0.0) && (fallbackImage.size.height > 0.0)) {
+            width = fallbackImage.size.width;
+            height = fallbackImage.size.height;
+          }
+        }
+      }
+    }
     if (imageRep && (imageRep.size.width > 0.0) && (imageRep.size.height > 0.0)) {
       width = imageRep.size.width;
       height = imageRep.size.height;
     }
   }
 
+  if (fileUTI) {
+    CFRelease(fileUTI);
+  }
+
   return NSMakeSize(width, height);
 }
 
-- (NSImage*)generateLimitedSizeImageFromPath:(NSString*)path {
-  CGImageSourceRef imageSource = CGImageSourceCreateWithURL((CFURLRef)[NSURL fileURLWithPath:path], NULL);
-  if (!imageSource) {
-    return [[NSImage alloc] initWithContentsOfFile:path];
++ (NSImage*)_generateLimitedSizeImageFromPath:(NSString*)path pathExtension:(NSString*)pathExtension {
+  NSString* effectiveExtension = pathExtension.length > 0 ? pathExtension : path.pathExtension;
+  CFStringRef fileUTI = _CopyImageUTIForPathExtension(effectiveExtension);
+  NSDictionary* sourceOptions = fileUTI ? @{(id)kCGImageSourceTypeIdentifierHint : (__bridge NSString*)fileUTI} : nil;
+  CGImageSourceRef imageSource = CGImageSourceCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], (__bridge CFDictionaryRef)sourceOptions);
+  if (fileUTI) {
+    CFRelease(fileUTI);
   }
 
-  CFDictionaryRef options = (CFDictionaryRef)CFBridgingRetain(@{
-    (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
-    (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
-    (id)kCGImageSourceThumbnailMaxPixelSize : @(kMaxImageDimension)
-  });
-  CGImageRef image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, options);
   NSImage* convertedImage = nil;
-  if (image) {
-    convertedImage = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
-    CGImageRelease(image);
-  } else {
-    convertedImage = [[NSImage alloc] initWithContentsOfFile:path];
+  if (imageSource) {
+    NSDictionary* thumbnailOptions = @{
+      (id)kCGImageSourceCreateThumbnailWithTransform : @YES,
+      (id)kCGImageSourceCreateThumbnailFromImageAlways : @YES,
+      (id)kCGImageSourceThumbnailMaxPixelSize : @(kMaxImageDimension)
+    };
+    CGImageRef image = CGImageSourceCreateThumbnailAtIndex(imageSource, 0, (__bridge CFDictionaryRef)thumbnailOptions);
+    if (image) {
+      convertedImage = [[NSImage alloc] initWithCGImage:image size:NSZeroSize];
+      CGImageRelease(image);
+    }
+    CFRelease(imageSource);
   }
-  CFRelease(options);
-  CFRelease(imageSource);
+
+  if (!convertedImage) {
+    if (path.pathExtension.length > 0) {
+      convertedImage = [[NSImage alloc] initWithContentsOfFile:path];
+    }
+    if (!convertedImage) {
+      NSData* data = [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:NULL];
+      if (data.length > 0) {
+        convertedImage = [[NSImage alloc] initWithData:data];
+      }
+    }
+  }
 
   return convertedImage;
 }

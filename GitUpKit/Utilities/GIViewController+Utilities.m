@@ -17,6 +17,8 @@
 #error This file requires ARC
 #endif
 
+#import <sys/stat.h>
+
 #import <GitUpKit/GIViewController+Utilities.h>
 #import <GitUpKit/GIWindowController.h>
 
@@ -509,6 +511,7 @@
     NSString* oldTitle = delta.oldFile.path;
 
     NSString* newPath;
+    BOOL newPathIsReadOnlyTemporary = NO;
     if ((delta.diff.type == kGCDiffType_WorkingDirectoryWithCommit) || (delta.diff.type == kGCDiffType_WorkingDirectoryWithIndex)) {
       NSString* resolvedPath = nil;
       GCLFSResolutionStatus status = [self.repository resolveWorkingDirectoryFile:delta.newFile.path
@@ -516,7 +519,11 @@
                                                                      resolvedPath:&resolvedPath
                                                                   expectedLFSSize:NULL
                                                                             error:NULL];
-      if ((status == kGCLFSResolutionStatus_NotLFS) || (status == kGCLFSResolutionStatus_Resolved)) {
+      if (status == kGCLFSResolutionStatus_Resolved) {
+        chmod(resolvedPath.fileSystemRepresentation, S_IRUSR);
+        newPath = resolvedPath;
+        newPathIsReadOnlyTemporary = YES;
+      } else if (status == kGCLFSResolutionStatus_NotLFS) {
         newPath = resolvedPath;
       } else {
         newPath = [self.repository absolutePathForFile:delta.newFile.path];
@@ -536,7 +543,7 @@
         return;
       }
     }
-    NSString* newTitle = delta.newFile.path;
+    NSString* newTitle = newPathIsReadOnlyTemporary ? [NSString stringWithFormat:@"%@ (%@)", delta.newFile.path, NSLocalizedString(@"Read-Only", nil)] : delta.newFile.path;
 
     NSString* identifier = [[NSUserDefaults standardUserDefaults] stringForKey:GIPreferences_DiffTool];
     if ([identifier isEqualToString:GIPreferences_DiffMergeTool_FileMerge]) {
@@ -547,13 +554,25 @@
       }
       [self _runKaleidoscopeWithArguments:@[ @"--partial-changeset", @"--UUID", uuid, @"--no-wait", @"--label", [[[NSBundle mainBundle] infoDictionary] objectForKey:@"CFBundleName"], @"--relative-path", delta.canonicalPath, oldPath, newPath ]];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_BeyondCompare]) {
-      [self _runBeyondCompareWithArguments:@[ [NSString stringWithFormat:@"-title1=%@", oldTitle], [NSString stringWithFormat:@"-title2=%@", newTitle], oldPath, newPath ]];
+      NSMutableArray* arguments = [NSMutableArray arrayWithObjects:[NSString stringWithFormat:@"-title1=%@", oldTitle], [NSString stringWithFormat:@"-title2=%@", newTitle], nil];
+      if (newPathIsReadOnlyTemporary) {
+        [arguments addObject:@"-ro2"];
+      }
+      [arguments addObject:oldPath];
+      [arguments addObject:newPath];
+      [self _runBeyondCompareWithArguments:arguments];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_P4Merge]) {
       [self _runP4MergeWithArguments:@[ @"-nl", oldTitle, @"-nr", newTitle, oldPath, newPath ]];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_GitTool]) {
       [self _runDiffGitToolForFile:delta.canonicalPath withOldPath:oldPath newPath:newPath];
     } else if ([identifier isEqualToString:GIPreferences_DiffMergeTool_DiffMerge]) {
-      [self _runDiffMergeToolWithArguments:@[ [NSString stringWithFormat:@"-t1=%@", oldTitle], [NSString stringWithFormat:@"-t2=%@", newTitle], oldPath, newPath ]];
+      NSMutableArray* arguments = [NSMutableArray arrayWithObjects:[NSString stringWithFormat:@"-t1=%@", oldTitle], [NSString stringWithFormat:@"-t2=%@", newTitle], nil];
+      if (newPathIsReadOnlyTemporary) {
+        [arguments addObject:@"-ro2"];
+      }
+      [arguments addObject:oldPath];
+      [arguments addObject:newPath];
+      [self _runDiffMergeToolWithArguments:arguments];
     } else {
       XLOG_DEBUG_UNREACHABLE();
     }

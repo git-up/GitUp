@@ -207,35 +207,61 @@ static BOOL _ParseGitLFSPointer(const void* bytes, size_t length, NSString** out
 }
 
 static BOOL _WriteBytesToFileAtPath(const void* bytes, size_t length, NSString* path, NSError** error) {
-  const char* filePath = path.fileSystemRepresentation;
-  unlink(filePath);
-  int fd = open(filePath, O_CREAT | O_WRONLY | O_TRUNC, S_IRUSR | S_IWUSR);
+  NSString* directory = path.stringByDeletingLastPathComponent;
+  NSString* tempPath = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@".gitup-tmp-%@", [[NSUUID UUID] UUIDString]]];
+  const char* tempFilePath = tempPath.fileSystemRepresentation;
+  int fd = open(tempFilePath, O_CREAT | O_EXCL | O_WRONLY, S_IRUSR | S_IWUSR);
   CHECK_POSIX_FUNCTION_CALL(return NO, fd, >= 0);
   BOOL success = YES;
-  if (length > 0) {
-    ssize_t written = write(fd, bytes, length);
-    if ((written < 0) || ((size_t)written != length)) {
+  const uint8_t* ptr = (const uint8_t*)bytes;
+  size_t remaining = length;
+  while (remaining > 0) {
+    ssize_t written = write(fd, ptr, remaining);
+    if (written < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
       GC_SET_GENERIC_ERROR(@"%s", strerror(errno));
       XLOG_DEBUG_UNREACHABLE();
       success = NO;
+      break;
     }
+    ptr += written;
+    remaining -= (size_t)written;
   }
   close(fd);
-  return success;
+  if (!success) {
+    unlink(tempFilePath);
+    return NO;
+  }
+  if (rename(tempFilePath, path.fileSystemRepresentation) != 0) {
+    int renameErrno = errno;
+    unlink(tempFilePath);
+    errno = renameErrno;
+    CHECK_POSIX_FUNCTION_CALL(return NO, -1, == 0);
+  }
+  return YES;
 }
 
 static BOOL _CloneOrCopyFileAtPath(NSString* sourcePath, NSString* destinationPath, NSError** error) {
+  NSString* directory = destinationPath.stringByDeletingLastPathComponent;
+  NSString* tempPath = [directory stringByAppendingPathComponent:[NSString stringWithFormat:@".gitup-tmp-%@", [[NSUUID UUID] UUIDString]]];
   const char* src = sourcePath.fileSystemRepresentation;
+  const char* tempDst = tempPath.fileSystemRepresentation;
   const char* dst = destinationPath.fileSystemRepresentation;
-  unlink(dst);
-  if (clonefile(src, dst, 0) == 0) {
-    chmod(dst, S_IRUSR | S_IWUSR);
-    return YES;
+  if ((clonefile(src, tempDst, 0) == 0) || (copyfile(src, tempDst, NULL, COPYFILE_DATA) == 0)) {
+    chmod(tempDst, S_IRUSR | S_IWUSR);
+    if (rename(tempDst, dst) == 0) {
+      return YES;
+    }
+    int renameErrno = errno;
+    unlink(tempDst);
+    errno = renameErrno;
+    CHECK_POSIX_FUNCTION_CALL(return NO, -1, == 0);
   }
-  if (copyfile(src, dst, NULL, COPYFILE_DATA) == 0) {
-    chmod(dst, S_IRUSR | S_IWUSR);
-    return YES;
-  }
+  int copyErrno = errno;
+  unlink(tempDst);
+  errno = copyErrno;
   CHECK_POSIX_FUNCTION_CALL(return NO, -1, == 0);
   return NO;
 }
@@ -573,11 +599,16 @@ static NSString* _LFSObjectPathInStorageDirectory(NSString* storageDirectory, NS
   return _LFSObjectPathInStorageDirectory([commonDirectoryPath stringByAppendingPathComponent:@"lfs"], lfsOID);
 }
 
-- (GCLFSResolutionStatus)exportBlobWithSHA1:(NSString*)sha1
-                                     toPath:(NSString*)path
-               resolvingLFSWithExpectedSize:(uint64_t*)expectedLFSSize
-                       allowPointerFallback:(BOOL)allowPointerFallback
-                                      error:(NSError**)error {
+- (GCLFSResolutionStatus)_resolveBlobWithSHA1:(NSString*)sha1
+                                   exportPath:(NSString*)exportPath
+                                copyLFSObject:(BOOL)copyLFSObject
+                         allowPointerFallback:(BOOL)allowPointerFallback
+                                 resolvedPath:(NSString**)resolvedPath
+                              expectedLFSSize:(uint64_t*)expectedLFSSize
+                                        error:(NSError**)error {
+  if (resolvedPath) {
+    *resolvedPath = nil;
+  }
   if (expectedLFSSize) {
     *expectedLFSSize = 0;
   }
@@ -599,23 +630,69 @@ static NSString* _LFSObjectPathInStorageDirectory(NSString* storageDirectory, NS
     }
     NSString* localObjectPath = [self _localLFSObjectPathForOID:lfsOID];
     if (localObjectPath) {
-      if (_CloneOrCopyFileAtPath(localObjectPath, path, error)) {
+      if (!copyLFSObject) {
+        if (resolvedPath) {
+          *resolvedPath = localObjectPath;
+        }
+        status = kGCLFSResolutionStatus_Resolved;
+      } else if (_CloneOrCopyFileAtPath(localObjectPath, exportPath, error)) {
+        if (resolvedPath) {
+          *resolvedPath = exportPath;
+        }
         status = kGCLFSResolutionStatus_Resolved;
       }
     } else if (allowPointerFallback) {
-      if (_WriteBytesToFileAtPath(rawBytes, rawSize, path, error)) {
+      if (_WriteBytesToFileAtPath(rawBytes, rawSize, exportPath, error)) {
+        if (resolvedPath) {
+          *resolvedPath = exportPath;
+        }
         status = kGCLFSResolutionStatus_MissingObject;
       }
     } else {
-      unlink(path.fileSystemRepresentation);
+      if (copyLFSObject && (exportPath.length > 0)) {
+        unlink(exportPath.fileSystemRepresentation);
+      }
       status = kGCLFSResolutionStatus_MissingObject;
     }
-  } else if (_WriteBytesToFileAtPath(rawBytes, rawSize, path, error)) {
+  } else if (exportPath.length == 0) {
+    GC_SET_GENERIC_ERROR(@"Missing export path for non-LFS blob");
+  } else if (_WriteBytesToFileAtPath(rawBytes, rawSize, exportPath, error)) {
+    if (resolvedPath) {
+      *resolvedPath = exportPath;
+    }
     status = kGCLFSResolutionStatus_NotLFS;
   }
 
   git_blob_free(blob);
   return status;
+}
+
+- (GCLFSResolutionStatus)exportBlobWithSHA1:(NSString*)sha1
+                                     toPath:(NSString*)path
+               resolvingLFSWithExpectedSize:(uint64_t*)expectedLFSSize
+                       allowPointerFallback:(BOOL)allowPointerFallback
+                                      error:(NSError**)error {
+  return [self _resolveBlobWithSHA1:sha1
+                         exportPath:path
+                      copyLFSObject:YES
+               allowPointerFallback:allowPointerFallback
+                       resolvedPath:NULL
+                    expectedLFSSize:expectedLFSSize
+                              error:error];
+}
+
+- (GCLFSResolutionStatus)resolveBlobWithSHA1:(NSString*)sha1
+                                  exportPath:(NSString*)exportPath
+                                resolvedPath:(NSString**)resolvedPath
+                             expectedLFSSize:(uint64_t*)expectedLFSSize
+                                       error:(NSError**)error {
+  return [self _resolveBlobWithSHA1:sha1
+                         exportPath:exportPath
+                      copyLFSObject:NO
+               allowPointerFallback:NO
+                       resolvedPath:resolvedPath
+                    expectedLFSSize:expectedLFSSize
+                              error:error];
 }
 
 - (GCLFSResolutionStatus)resolveWorkingDirectoryFile:(NSString*)path
