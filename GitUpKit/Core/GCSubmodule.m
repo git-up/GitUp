@@ -305,7 +305,25 @@ cleanup:
   return success;
 }
 
+static BOOL _ShouldRecurseSubmodules(GCRepository* repository) {
+  git_config* config = NULL;
+  if (git_repository_config(&config, repository.private) != GIT_OK) {
+    return YES;
+  }
+  int recurse = 1;
+  int status = git_config_get_bool(&recurse, config, "submodule.recurse");
+  git_config_free(config);
+  if (status == GIT_OK) {
+    return recurse ? YES : NO;
+  }
+  return YES;
+}
+
 - (BOOL)updateAllSubmodulesResursively:(BOOL)force error:(NSError**)error {
+  if (!_ShouldRecurseSubmodules(self)) {
+    return YES;
+  }
+
   NSArray* submodules = [self listSubmodules:error];
   if (submodules == nil) {
     return NO;

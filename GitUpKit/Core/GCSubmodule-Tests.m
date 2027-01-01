@@ -19,6 +19,7 @@
 
 #import "GCTestCase.h"
 #import <GitUpKit/GCRepository+Index.h>
+#import <GitUpKit/GCRepository+Utilities.h>
 
 @implementation GCTests (GCSubmodule)
 
@@ -367,6 +368,245 @@
   submodule = submodules.firstObject;
   XCTAssertEqualObjects(submodule.name, @"test-repo-base");
   XCTAssertEqualObjects(submodule.path, @"base");
+}
+
+- (void)testSubmoduleRecurseFalsePreservesSubmoduleOnWorkingTreeUpdates {
+  NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+
+  // Create submodule repo with commits m0 - m1 - m2<master> and a feature branch at m2
+  GCRepository* upstreamSubrepo = [self createLocalRepositoryAtPath:path bare:NO];
+  XCTAssertNotNil(upstreamSubrepo);
+  NSArray<GCCommit*>* commits = [upstreamSubrepo createMockCommitHierarchyFromNotation:@"m0 - m1 - m2<master>" force:NO error:NULL];
+  XCTAssertEqual(commits.count, 3);
+  XCTAssertTrue([upstreamSubrepo setDetachedHEADToCommit:commits[0] error:NULL]);
+
+  // Add submodule at m0 and commit1
+  NSString* output = [self runGitCLTWithRepository:self.repository command:@"-c", @"protocol.file.allow=always", @"submodule", @"add", path, @"submodule", nil];
+  XCTAssertNotNil(output);
+  GCCommit* commit1 = [self.repository createCommitFromHEADWithMessage:@"Added submodule at m0" error:NULL];
+  XCTAssertNotNil(commit1);
+
+  GCSubmodule* submodule = [self.repository lookupSubmoduleWithName:@"submodule" error:NULL];
+  XCTAssertNotNil(submodule);
+  GCRepository* subRepo = [[GCRepository alloc] initWithSubmodule:submodule error:NULL];
+  XCTAssertNotNil(subRepo);
+
+  // Advance submodule to m1 and commit2 on master
+  GCCommit* subCommit0 = [subRepo findCommitWithSHA1:commits[0].SHA1 error:NULL];
+  GCCommit* subCommit1 = [subRepo findCommitWithSHA1:commits[1].SHA1 error:NULL];
+  GCCommit* subCommit2 = [subRepo findCommitWithSHA1:commits[2].SHA1 error:NULL];
+  XCTAssertNotNil(subCommit0);
+  XCTAssertNotNil(subCommit1);
+  XCTAssertNotNil(subCommit2);
+  XCTAssertTrue([subRepo checkoutCommit:subCommit1 options:0 error:NULL]);
+  XCTAssertTrue([self.repository addSubmoduleToRepositoryIndex:submodule error:NULL]);
+  GCCommit* commit2 = [self.repository createCommitFromHEADWithMessage:@"Updated submodule to m1" error:NULL];
+  XCTAssertNotNil(commit2);
+
+  // Check out a named branch in the submodule pointing to m2
+  GCLocalBranch* featureBranch = [subRepo createLocalBranchFromCommit:subCommit2 withName:@"feature" force:NO error:NULL];
+  XCTAssertNotNil(featureBranch);
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+
+  // Configure submodule.recurse = false in local config
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"false" error:NULL]);
+
+  GCLocalBranch* currentSubBranch = nil;
+  GCCommit* currentSubCommit = nil;
+
+  // 1. checkoutCommit: with kGCCheckoutOption_UpdateSubmodulesRecursively leaves submodule untouched
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, commits[2]);
+
+  // 2. checkoutLocalBranch: (master at commit2) leaves submodule untouched
+  GCLocalBranch* masterBranch = [self.repository findLocalBranchWithName:@"master" error:NULL];
+  XCTAssertNotNil(masterBranch);
+  XCTAssertTrue([self.repository checkoutLocalBranch:masterBranch options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, commits[2]);
+
+  // 3. checkoutTreeForCommit:withBaseline: (used by fast-forward/pull/merge/rebase/undo) leaves submodule untouched
+  XCTAssertTrue([self.repository moveHEADToCommit:commit1 reflogMessage:@"fast-forward test" error:NULL]);
+  XCTAssertTrue([self.repository checkoutTreeForCommit:nil withBaseline:commit2 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, commits[2]);
+
+  // 4. forceCheckoutHEAD:YES leaves submodule untouched
+  XCTAssertTrue([self.repository forceCheckoutHEAD:YES error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, commits[2]);
+
+  // 5. Non-canonical Git boolean spellings ("no", "0", "off") also prevent recursion
+  for (NSString* falseValue in @[ @"no", @"0", @"off" ]) {
+    XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:falseValue error:NULL]);
+    XCTAssertTrue([self.repository checkoutCommit:commit2 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+    currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+    XCTAssertEqualObjects(currentSubBranch.name, @"feature", @"Expected branch preserved for submodule.recurse=%@", falseValue);
+    XCTAssertEqualObjects(currentSubCommit, commits[2], @"Expected commit preserved for submodule.recurse=%@", falseValue);
+  }
+
+  // 6. Explicit single-submodule updateSubmodule:force:error: still updates the submodule
+  XCTAssertTrue([self.repository updateSubmodule:submodule force:NO error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, commits[1]);
+
+  // 7. submodule.recurse = true restores recursive submodule updates
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"true" error:NULL]);
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, commits[0]);
+
+  // 8. Unset submodule.recurse preserves existing default recursive behavior
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:nil error:NULL]);
+  XCTAssertTrue([self.repository checkoutCommit:commit2 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, commits[1]);
+
+  // 9. Invalid boolean value falls back cleanly to default behavior without error
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"notabool" error:NULL]);
+  NSError* error = nil;
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:&error]);
+  XCTAssertNil(error);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, commits[0]);
+
+  [self destroyLocalRepository:upstreamSubrepo];
+}
+
+- (void)testSubmoduleRecurseInheritedGlobalConfigAndLocalOverride {
+  NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+  NSString* globalConfigPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+
+  // Create submodule repo
+  GCRepository* upstreamSubrepo = [self createLocalRepositoryAtPath:path bare:NO];
+  XCTAssertNotNil(upstreamSubrepo);
+  NSArray<GCCommit*>* commits = [upstreamSubrepo createMockCommitHierarchyFromNotation:@"m0 - m1 - m2<master>" force:NO error:NULL];
+  XCTAssertEqual(commits.count, 3);
+  XCTAssertTrue([upstreamSubrepo setDetachedHEADToCommit:commits[0] error:NULL]);
+
+  NSString* output = [self runGitCLTWithRepository:self.repository command:@"-c", @"protocol.file.allow=always", @"submodule", @"add", path, @"submodule", nil];
+  XCTAssertNotNil(output);
+  GCCommit* commit1 = [self.repository createCommitFromHEADWithMessage:@"Added submodule at m0" error:NULL];
+  XCTAssertNotNil(commit1);
+
+  GCSubmodule* submodule = [self.repository lookupSubmoduleWithName:@"submodule" error:NULL];
+  GCRepository* subRepo = [[GCRepository alloc] initWithSubmodule:submodule error:NULL];
+  GCCommit* subCommit1 = [subRepo findCommitWithSHA1:commits[1].SHA1 error:NULL];
+  GCCommit* subCommit2 = [subRepo findCommitWithSHA1:commits[2].SHA1 error:NULL];
+  XCTAssertNotNil(subCommit1);
+  XCTAssertNotNil(subCommit2);
+  XCTAssertTrue([subRepo checkoutCommit:subCommit1 options:0 error:NULL]);
+  XCTAssertTrue([self.repository addSubmoduleToRepositoryIndex:submodule error:NULL]);
+  GCCommit* commit2 = [self.repository createCommitFromHEADWithMessage:@"Updated submodule to m1" error:NULL];
+  XCTAssertNotNil(commit2);
+
+  GCLocalBranch* featureBranch = [subRepo createLocalBranchFromCommit:subCommit2 withName:@"feature" force:NO error:NULL];
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+
+  // Attach an isolated global config file with submodule.recurse = false
+  XCTAssertTrue([@"[submodule]\n\trecurse = false\n" writeToFile:globalConfigPath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+  git_config* config = NULL;
+  XCTAssertEqual(git_repository_config(&config, self.repository.private), GIT_OK);
+  XCTAssertEqual(git_config_add_file_ondisk(config, globalConfigPath.fileSystemRepresentation, GIT_CONFIG_LEVEL_GLOBAL, self.repository.private, true), GIT_OK);
+  git_config_free(config);
+
+  // Inherited global submodule.recurse = false prevents submodule update
+  GCLocalBranch* currentSubBranch = nil;
+  GCCommit* currentSubCommit = nil;
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, commits[2]);
+
+  // Local submodule.recurse = true overrides inherited global false
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"true" error:NULL]);
+  XCTAssertTrue([self.repository checkoutCommit:commit2 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, commits[1]);
+
+  [[NSFileManager defaultManager] removeItemAtPath:globalConfigPath error:NULL];
+  [self destroyLocalRepository:upstreamSubrepo];
+}
+
+- (void)testSubmoduleRecurseFalseInNestedSubmodule {
+  NSString* path1 = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+  NSString* path2 = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+  NSString* output;
+  git_config* config;
+
+  // Create inner submodule repo
+  GCRepository* repo1 = [self createLocalRepositoryAtPath:path1 bare:NO];
+  XCTAssertNotNil(repo1);
+  NSArray<GCCommit*>* commits = [repo1 createMockCommitHierarchyFromNotation:@"m0 - m1 - m2<master>" force:NO error:NULL];
+  XCTAssertEqual(commits.count, 3);
+  XCTAssertTrue([repo1 setDetachedHEADToCommit:commits[1] error:NULL]);
+
+  // Create outer submodule repo wrapping repo1
+  GCRepository* repo2 = [self createLocalRepositoryAtPath:path2 bare:NO];
+  XCTAssertNotNil(repo2);
+  output = [self runGitCLTWithRepository:repo2 command:@"-c", @"protocol.file.allow=always", @"submodule", @"add", path1, @"repo1", nil];
+  XCTAssertNotNil(output);
+  XCTAssertNotNil([repo2 createCommitFromHEADWithMessage:@"Added repo1" error:NULL]);
+
+  // Wrap repo2 in self.repository
+  output = [self runGitCLTWithRepository:self.repository command:@"-c", @"protocol.file.allow=always", @"submodule", @"add", path2, @"repo2", nil];
+  XCTAssertNotNil(output);
+  output = [self runGitCLTWithRepository:self.repository command:@"-c", @"protocol.file.allow=always", @"submodule", @"update", @"--init", @"--recursive", nil];
+  XCTAssertNotNil(output);
+  GCCommit* commit1 = [self.repository createCommitFromHEADWithMessage:@"Added repo2" error:NULL];
+  XCTAssertNotNil(commit1);
+
+  GCSubmodule* submodule2 = [[self.repository listSubmodules:NULL] firstObject];
+  GCRepository* subrepo2 = [[GCRepository alloc] initWithSubmodule:submodule2 error:NULL];
+  XCTAssertEqual(git_repository_config(&config, subrepo2.private), GIT_OK);
+  XCTAssertEqual(git_config_set_string(config, "user.name", "Bot"), GIT_OK);
+  XCTAssertEqual(git_config_set_string(config, "user.email", "bot@example.com"), GIT_OK);
+  git_config_free(config);
+  GCCommit* subrepo2Commit1 = [subrepo2 lookupHEAD:NULL error:NULL];
+  XCTAssertNotNil(subrepo2Commit1);
+
+  GCSubmodule* submodule1 = [[subrepo2 listSubmodules:NULL] firstObject];
+  GCRepository* subrepo1 = [[GCRepository alloc] initWithSubmodule:submodule1 error:NULL];
+
+  // Advance nested submodule to m2 and record commit2 in parent
+  XCTAssertTrue([subrepo1 setDetachedHEADToCommit:commits[2] error:NULL]);
+  XCTAssertTrue([subrepo2 addSubmoduleToRepositoryIndex:submodule1 error:NULL]);
+  XCTAssertNotNil([subrepo2 createCommitFromHEADWithMessage:@"Updated repo1" error:NULL]);
+  XCTAssertTrue([self.repository addSubmoduleToRepositoryIndex:submodule2 error:NULL]);
+  GCCommit* commit2 = [self.repository createCommitFromHEADWithMessage:@"Updated repo2" error:NULL];
+  XCTAssertNotNil(commit2);
+
+  // Put nested subrepo1 on a named branch at m2, and set submodule.recurse = false on subrepo2 ONLY
+  GCCommit* innerCommit2 = [subrepo1 findCommitWithSHA1:commits[2].SHA1 error:NULL];
+  XCTAssertNotNil(innerCommit2);
+  GCLocalBranch* innerBranch = [subrepo1 createLocalBranchFromCommit:innerCommit2 withName:@"inner-feature" force:NO error:NULL];
+  XCTAssertNotNil(innerBranch);
+  XCTAssertTrue([subrepo1 checkoutLocalBranch:innerBranch options:0 error:NULL]);
+  XCTAssertTrue([subrepo2 writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"false" error:NULL]);
+
+  // Checkout commit1 in parent (parent has submodule.recurse unset): subrepo2 updates, subrepo1 stays on inner-feature at m2
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  XCTAssertEqualObjects([subrepo2 lookupHEAD:NULL error:NULL], subrepo2Commit1);
+  GCLocalBranch* currentInnerBranch = nil;
+  GCCommit* currentInnerCommit = [subrepo1 lookupHEAD:&currentInnerBranch error:NULL];
+  XCTAssertEqualObjects(currentInnerBranch.name, @"inner-feature");
+  XCTAssertEqualObjects(currentInnerCommit, commits[2]);
+
+  [self destroyLocalRepository:repo2];
+  [self destroyLocalRepository:repo1];
 }
 
 @end
