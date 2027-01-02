@@ -305,7 +305,25 @@ cleanup:
   return success;
 }
 
-- (BOOL)updateAllSubmodulesResursively:(BOOL)force error:(NSError**)error {
+static BOOL _ShouldRecurseSubmodules(GCRepository* repository) {
+  git_config* config = NULL;
+  if (git_repository_config(&config, repository.private) != GIT_OK) {
+    return YES;
+  }
+  int recurse = 1;
+  int status = git_config_get_bool(&recurse, config, "submodule.recurse");
+  git_config_free(config);
+  if (status == GIT_OK) {
+    return recurse ? YES : NO;
+  }
+  return YES;
+}
+
+- (BOOL)_updateAllSubmodulesRecursively:(BOOL)force respectConfig:(BOOL)respectConfig error:(NSError**)error {
+  if (respectConfig && !_ShouldRecurseSubmodules(self)) {
+    return YES;
+  }
+
   NSArray* submodules = [self listSubmodules:error];
   if (submodules == nil) {
     return NO;
@@ -338,11 +356,15 @@ cleanup:
       return NO;
     }
     GCRepository* repository = [[GCRepository alloc] initWithSubmodule:submodule error:error];
-    if (![repository updateAllSubmodulesResursively:force error:error]) {
+    if (![repository _updateAllSubmodulesRecursively:force respectConfig:respectConfig error:error]) {
       return NO;
     }
   }
   return YES;
+}
+
+- (BOOL)updateAllSubmodulesResursively:(BOOL)force error:(NSError**)error {
+  return [self _updateAllSubmodulesRecursively:force respectConfig:NO error:error];
 }
 
 - (BOOL)addSubmoduleToRepositoryIndex:(GCSubmodule*)submodule error:(NSError**)error {
