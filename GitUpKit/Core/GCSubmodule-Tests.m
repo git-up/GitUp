@@ -609,4 +609,76 @@
   [self destroyLocalRepository:repo1];
 }
 
+- (void)testExplicitRecursiveSubmoduleUpdateIgnoresSubmoduleRecurseFalse {
+  NSString* path = [NSTemporaryDirectory() stringByAppendingPathComponent:[[NSProcessInfo processInfo] globallyUniqueString]];
+
+  // Create submodule repo with a tracked file across two commits
+  GCRepository* upstreamSubrepo = [self createLocalRepositoryAtPath:path bare:NO];
+  XCTAssertNotNil(upstreamSubrepo);
+  NSString* upstreamFilePath = [path stringByAppendingPathComponent:@"file.txt"];
+  XCTAssertTrue([@"v0\n" writeToFile:upstreamFilePath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+  XCTAssertTrue([upstreamSubrepo addAllFilesToIndex:NULL]);
+  GCCommit* upstreamCommit0 = [upstreamSubrepo createCommitFromHEADWithMessage:@"v0" error:NULL];
+  XCTAssertNotNil(upstreamCommit0);
+
+  XCTAssertTrue([@"v1\n" writeToFile:upstreamFilePath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+  XCTAssertTrue([upstreamSubrepo addAllFilesToIndex:NULL]);
+  GCCommit* upstreamCommit1 = [upstreamSubrepo createCommitFromHEADWithMessage:@"v1" error:NULL];
+  XCTAssertNotNil(upstreamCommit1);
+  XCTAssertTrue([upstreamSubrepo checkoutCommit:upstreamCommit0 options:0 error:NULL]);
+
+  // Add submodule at v0 and commit1
+  NSString* output = [self runGitCLTWithRepository:self.repository command:@"-c", @"protocol.file.allow=always", @"submodule", @"add", path, @"submodule", nil];
+  XCTAssertNotNil(output);
+  GCCommit* commit1 = [self.repository createCommitFromHEADWithMessage:@"Added submodule at v0" error:NULL];
+  XCTAssertNotNil(commit1);
+
+  GCSubmodule* submodule = [self.repository lookupSubmoduleWithName:@"submodule" error:NULL];
+  XCTAssertNotNil(submodule);
+  GCRepository* subRepo = [[GCRepository alloc] initWithSubmodule:submodule error:NULL];
+  XCTAssertNotNil(subRepo);
+  GCCommit* subCommit0 = [subRepo findCommitWithSHA1:upstreamCommit0.SHA1 error:NULL];
+  GCCommit* subCommit1 = [subRepo findCommitWithSHA1:upstreamCommit1.SHA1 error:NULL];
+  XCTAssertNotNil(subCommit0);
+  XCTAssertNotNil(subCommit1);
+
+  // Advance submodule to v1 and commit2 on master
+  XCTAssertTrue([subRepo checkoutCommit:subCommit1 options:0 error:NULL]);
+  XCTAssertTrue([self.repository addSubmoduleToRepositoryIndex:submodule error:NULL]);
+  GCCommit* commit2 = [self.repository createCommitFromHEADWithMessage:@"Updated submodule to v1" error:NULL];
+  XCTAssertNotNil(commit2);
+
+  // Check out a named branch in the submodule and dirty the tracked file
+  GCLocalBranch* featureBranch = [subRepo createLocalBranchFromCommit:subCommit1 withName:@"feature" force:NO error:NULL];
+  XCTAssertNotNil(featureBranch);
+  XCTAssertTrue([subRepo checkoutLocalBranch:featureBranch options:0 error:NULL]);
+  NSString* subFilePath = [subRepo.workingDirectoryPath stringByAppendingPathComponent:@"file.txt"];
+  XCTAssertTrue([@"dirty\n" writeToFile:subFilePath atomically:YES encoding:NSUTF8StringEncoding error:NULL]);
+  XCTAssertTrue([subRepo checkRepositoryDirty:NO]);
+
+  // Configure submodule.recurse = false in local config
+  XCTAssertTrue([self.repository writeConfigOptionForLevel:kGCConfigLevel_Local variable:@"submodule.recurse" withValue:@"false" error:NULL]);
+
+  // Automatic working-tree checkout leaves submodule branch and dirty tracked file untouched
+  XCTAssertTrue([self.repository checkoutCommit:commit1 options:kGCCheckoutOption_UpdateSubmodulesRecursively error:NULL]);
+  GCLocalBranch* currentSubBranch = nil;
+  GCCommit* currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertEqualObjects(currentSubBranch.name, @"feature");
+  XCTAssertEqualObjects(currentSubCommit, subCommit1);
+  XCTAssertEqualObjects([NSString stringWithContentsOfFile:subFilePath encoding:NSUTF8StringEncoding error:NULL], @"dirty\n");
+  XCTAssertTrue([self.repository checkRepositoryDirty:NO]);
+
+  // Explicit resetHard path (resetToHEAD:Hard + updateAllSubmodulesResursively:YES) discards submodule changes
+  XCTAssertTrue([self.repository resetToHEAD:kGCResetMode_Hard error:NULL]);
+  XCTAssertTrue([self.repository updateAllSubmodulesResursively:YES error:NULL]);
+  currentSubCommit = [subRepo lookupHEAD:&currentSubBranch error:NULL];
+  XCTAssertNil(currentSubBranch);
+  XCTAssertEqualObjects(currentSubCommit, subCommit0);
+  XCTAssertEqualObjects([NSString stringWithContentsOfFile:subFilePath encoding:NSUTF8StringEncoding error:NULL], @"v0\n");
+  XCTAssertFalse([subRepo checkRepositoryDirty:NO]);
+  XCTAssertFalse([self.repository checkRepositoryDirty:NO]);
+
+  [self destroyLocalRepository:upstreamSubrepo];
+}
+
 @end

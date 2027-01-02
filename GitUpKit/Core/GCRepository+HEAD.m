@@ -232,7 +232,7 @@ cleanup:
     return NO;
   }
   if (options & kGCCheckoutOption_UpdateSubmodulesRecursively) {
-    return [self updateAllSubmodulesResursively:(options & kGCCheckoutOption_Force ? YES : NO) error:error];  // This must happen after moving HEAD
+    return [self _updateAllSubmodulesRecursively:(options & kGCCheckoutOption_Force ? YES : NO) respectConfig:YES error:error];  // This must happen after moving HEAD
   }
   return YES;
 }
@@ -273,7 +273,7 @@ cleanup:
     return NO;
   }
   if (options & kGCCheckoutOption_UpdateSubmodulesRecursively) {
-    return [self updateAllSubmodulesResursively:(options & kGCCheckoutOption_Force ? YES : NO) error:error];  // This must happen after moving HEAD
+    return [self _updateAllSubmodulesRecursively:(options & kGCCheckoutOption_Force ? YES : NO) respectConfig:YES error:error];  // This must happen after moving HEAD
   }
   return YES;
 }
@@ -286,7 +286,7 @@ cleanup:
     return NO;
   }
   if (options & kGCCheckoutOption_UpdateSubmodulesRecursively) {
-    return [self updateAllSubmodulesResursively:(options & kGCCheckoutOption_Force ? YES : NO) error:error];
+    return [self _updateAllSubmodulesRecursively:(options & kGCCheckoutOption_Force ? YES : NO) respectConfig:YES error:error];
   }
   return YES;
 }
@@ -297,7 +297,7 @@ cleanup:
   checkoutOptions.checkout_strategy |= GIT_CHECKOUT_ALLOW_CONFLICTS;
   CALL_LIBGIT2_FUNCTION_RETURN(NO, git_checkout_index, self.private, index.private, &checkoutOptions);
   if (options & kGCCheckoutOption_UpdateSubmodulesRecursively) {
-    return [self updateAllSubmodulesResursively:(options & kGCCheckoutOption_Force ? YES : NO) error:error];
+    return [self _updateAllSubmodulesRecursively:(options & kGCCheckoutOption_Force ? YES : NO) respectConfig:YES error:error];
   }
   return YES;
 }

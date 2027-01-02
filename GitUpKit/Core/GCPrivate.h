@@ -346,6 +346,10 @@ extern int git_submodule_foreach_block(git_repository* repo, int (^block)(git_su
 #endif
 @end
 
+@interface GCRepository (GCSubmodule_Private)
+- (BOOL)_updateAllSubmodulesRecursively:(BOOL)force respectConfig:(BOOL)respectConfig error:(NSError**)error;
+@end
+
 #if DEBUG
 
 @interface GCRepository (Remote_Private)

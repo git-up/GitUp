@@ -319,8 +319,8 @@ static BOOL _ShouldRecurseSubmodules(GCRepository* repository) {
   return YES;
 }
 
-- (BOOL)updateAllSubmodulesResursively:(BOOL)force error:(NSError**)error {
-  if (!_ShouldRecurseSubmodules(self)) {
+- (BOOL)_updateAllSubmodulesRecursively:(BOOL)force respectConfig:(BOOL)respectConfig error:(NSError**)error {
+  if (respectConfig && !_ShouldRecurseSubmodules(self)) {
     return YES;
   }
 
@@ -356,11 +356,15 @@ static BOOL _ShouldRecurseSubmodules(GCRepository* repository) {
       return NO;
     }
     GCRepository* repository = [[GCRepository alloc] initWithSubmodule:submodule error:error];
-    if (![repository updateAllSubmodulesResursively:force error:error]) {
+    if (![repository _updateAllSubmodulesRecursively:force respectConfig:respectConfig error:error]) {
       return NO;
     }
   }
   return YES;
+}
+
+- (BOOL)updateAllSubmodulesResursively:(BOOL)force error:(NSError**)error {
+  return [self _updateAllSubmodulesRecursively:force respectConfig:NO error:error];
 }
 
 - (BOOL)addSubmoduleToRepositoryIndex:(GCSubmodule*)submodule error:(NSError**)error {
